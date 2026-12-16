@@ -4,6 +4,7 @@ import { useState } from "react";
 import { addApp, App, changeApp, check, getState, Inspection, inspect, isErr, Kind, readLog, removeApp, rollback,
   setSettings, setToken, State } from "./api";
 import { budgetLine, checkSummary, runInstall, toast, when } from "./actions";
+import { dropShortcut, syncShortcut } from "./steam";
 
 const KIND_OPTIONS: { data: Kind; label: string }[] = [
   { data: "appimage", label: "AppImage" },
@@ -226,6 +227,23 @@ export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: (
         onChange={(v) => change({ policy: v ? "auto" : "notify" })} />
       <ToggleField label="Include pre-releases" checked={a.prerelease} onChange={(v) => change({ prerelease: v })} />
       <ToggleField label="Pause updates for this app" checked={a.pinned} onChange={(v) => change({ pinned: v })} />
+      {!a.steamBlocked && <ToggleField label="Add to my Steam library" checked={a.steam}
+        description={a.steam && a.steamAppId ? (a.steamOwned ? "In your library. Updates keep using the same entry."
+          : "Uses the Steam entry you already had. Untick to stop managing it; your entry stays.")
+          : a.steam ? "Added once it is installed"
+          : "Keeps an entry for it in your Steam library, added and kept up to date for you"}
+        onChange={(v) => act(async () => {
+          const r = await changeApp(a.id, { steam: v });
+          if (isErr(r)) { toast(a.name, r.error); return; }
+          if (v) {
+            const msg = await syncShortcut(r);
+            if (msg) toast(a.name, msg);
+          } else {
+            await dropShortcut(r);
+            if (r.steamOwned) toast(a.name, "Removed from your Steam library");
+          }
+          await reload();
+        })} />}
       {a.tags.length > 0 && (
         <Focusable style={{ display: "flex", gap: "8px", alignItems: "flex-end" }}>
           <div style={{ flex: 1 }}>
@@ -257,7 +275,10 @@ export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: (
           strOKButtonText={HAS_TARGET.includes(a.kind) ? "Delete file too" : "Stop tracking"}
           strMiddleButtonText={HAS_TARGET.includes(a.kind) ? "Keep file" : undefined}
           bDestructiveWarning
-          onOK={async () => { await removeApp(a.id, HAS_TARGET.includes(a.kind)); closeModal?.(); onDone(); }}
+          onOK={async () => {
+            if (HAS_TARGET.includes(a.kind)) await dropShortcut(a);   // its entry would open nothing now
+            await removeApp(a.id, HAS_TARGET.includes(a.kind)); closeModal?.(); onDone();
+          }}
           onMiddleButton={async () => { await removeApp(a.id, false); closeModal?.(); onDone(); }} />)}>
           Remove…
         </DialogButton>

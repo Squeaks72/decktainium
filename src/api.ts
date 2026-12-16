@@ -36,6 +36,25 @@ export interface App {
   status: string;
   canRollback: boolean;
   url: string;
+  steam: boolean;             // keep an entry in the Steam library
+  steamAppId: number;         // that entry (0: none yet)
+  steamOwned: boolean;        // Decktainium made it (one the user made is reused and never removed)
+  steamBlocked: string;       // why this project cannot have one ("" if it can)
+}
+
+export interface ShortcutSpec {
+  name: string;
+  exe: string;
+  startDir: string;
+  launchOptions: string;
+  compatTool?: string;
+}
+
+export interface ShortcutPlan {
+  spec: ShortcutSpec | null;  // null while nothing is installed
+  present: boolean;           // the recorded entry is still in Steam
+  existing: number;           // an entry of the user's that already launches it
+  stale: boolean;             // the recorded entry launches an old path
 }
 
 export interface GitHubBudget {
@@ -124,6 +143,8 @@ export const changeApp = callable<[id: string, changes: Record<string, unknown>]
 export const removeApp = callable<[id: string, uninstall: boolean], string[] | Err>("remove");
 export const check = callable<[id: string], CheckResult | Err>("check");
 export const installApp = callable<[id: string, tag: string, confirmed: boolean], InstallResult | Err>("install");
+export const shortcutPlan = callable<[id: string], ShortcutPlan | Err>("shortcut_plan");
+export const setShortcut = callable<[id: string, appid: number, owned: boolean], App | Err>("set_shortcut");
 export const rollback = callable<[id: string], App | Err>("rollback");
 export const cancel = callable<[], boolean>("cancel");
 export const readLog = callable<[id: string], string | Err>("log");

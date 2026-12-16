@@ -4,6 +4,7 @@ import { addEventListener, definePlugin, removeEventListener } from "@decky/api"
 import { useCallback, useEffect, useState } from "react";
 import { FaBoxOpen } from "react-icons/fa";
 import { App, cancel, check, deckyInstall, DeckyRequest, getState, isErr, State } from "./api";
+import { syncAllShortcuts } from "./steam";
 import { budgetLine, toast, when } from "./actions";
 import { AddModal, AppModal, SettingsModal, UpdatesModal } from "./modals";
 
@@ -131,6 +132,10 @@ export default definePlugin(() => {
     (name, error) => notify(`${name}: update failed`, error));
   const onDecky = addEventListener<[id: string, req: DeckyRequest, auto: boolean]>("decky_install",
     (_id, req) => { deckyInstall(req); });
+  // Steam library entries: whatever was installed while the UI was away, then after every install
+  const shortcuts = () => syncAllShortcuts(notify);
+  const onInstalled = addEventListener("installed", () => { shortcuts(); });
+  const startup = setTimeout(shortcuts, 5000);
 
   return {
     name: "Decktainium",
@@ -142,6 +147,8 @@ export default definePlugin(() => {
       removeEventListener("auto_updated", onAuto);
       removeEventListener("failed", onFailed);
       removeEventListener("decky_install", onDecky);
+      removeEventListener("installed", onInstalled);
+      clearTimeout(startup);
     },
   };
 });

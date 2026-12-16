@@ -143,6 +143,16 @@ def rollback_file(target):
         os.replace(swap, previous)
 
 
+def flatpak_apps(home):
+    """{app id: active commit} of the user's flatpak apps, to tell which one a bundle installed."""
+    try:
+        r = subprocess.run(["flatpak", "list", "--app", "--user", "--columns=application,active"], env=clean_env(home),
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return dict(line.split("\t", 1) for line in r.stdout.splitlines() if "\t" in line)
+
+
 def install_flatpak(path, home, url_name):
     cmd = ["flatpak", "install", "--user", "--noninteractive", "-y"]
     cmd += ["--from", path] if url_name.lower().endswith(".flatpakref") else ["--bundle", path]

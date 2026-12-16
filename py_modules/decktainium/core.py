@@ -7,7 +7,7 @@ Files (in the plugin's settings folder, never in the repository):
 """
 import json, os, re, shutil, threading, time, urllib.parse
 
-from . import assets, install, sources, versions
+from . import assets, install, shortcuts, sources, versions
 from .install import InstallError
 
 SELF = {"host": "github.com", "owner": "Squeaks72", "repo": "decktainium", "name": "Decktainium", "kind": "decky",
@@ -163,7 +163,9 @@ class Manager:
         return dict(a, update=update, status=self.status.get(a["id"], ""), kindLabel=assets.KIND_LABELS.get(a["kind"], ""),
                     canRollback=bool(a.get("previous")) and (a["kind"] == "archive" or
                                                              (bool(target) and os.path.exists(target + ".previous"))),
-                    url=a.get("link") or sources.repo_url(a["host"], a["owner"], a["repo"]))
+                    url=a.get("link") or sources.repo_url(a["host"], a["owner"], a["repo"]),
+                    steam=bool(a.get("steam")), steamAppId=a.get("steamAppId") or 0, steamOwned=bool(a.get("steamOwned")),
+                    steamBlocked=shortcuts.supported(a))
 
     def _releases(self, a, limit=15, cache=None, routine=False):
         if a["host"] == "link":
@@ -306,7 +308,8 @@ class Manager:
                 self.save()
 
     def change(self, app_id, changes):
-        allowed = {"name", "policy", "prerelease", "pinned", "skip", "pattern", "target", "command", "installed", "kind"}
+        allowed = {"name", "policy", "prerelease", "pinned", "skip", "pattern", "target", "command", "installed", "kind",
+                   "steam"}
         with self.lock:
             a = self.get(app_id)
             for k, v in changes.items():
@@ -480,7 +483,11 @@ class Manager:
                 return self._run_archive(a, tag, root, argv)
             if kind == "flatpak":
                 self.status[app_id] = "Installing"
+                before = install.flatpak_apps(self.home)
                 install.install_flatpak(path, self.home, asset["name"])
+                changed = [k for k, v in install.flatpak_apps(self.home).items() if before.get(k) != v]
+                if len(changed) == 1:                     # the app this bundle holds (a Steam entry runs it by id)
+                    a["flatpakRef"] = changed[0]
                 install._rm(path)
             else:                                         # appimage, binary, apk, file
                 target = install.expand(a["target"] or self.default_target(kind, a["name"], asset["name"]), self.home)
@@ -520,6 +527,29 @@ class Manager:
             self.save()
         self.emit("installed", a["id"], a["name"], tag)
         return {"done": True, "tag": tag, "verified": verified}
+
+    # ------------------------------------------------------------------ Steam library entries
+    def shortcut_plan(self, app_id):
+        """What the UI needs to keep this project's Steam entry right:
+             spec      what the entry should launch (None while nothing is installed)
+             present   the recorded entry still exists in Steam
+             existing  an entry the user already has that launches the same thing (reused, never duplicated)"""
+        with self.lock:
+            a = dict(self.get(app_id))
+        spec = shortcuts.launch_spec(a)
+        appid = a.get("steamAppId") or 0
+        present = bool(appid) and shortcuts.exists(appid, self.home)
+        existing = 0 if present or not spec else shortcuts.find_existing(spec, self.home)
+        stale = bool(present and spec and a.get("steamOwned") and shortcuts.find_existing(spec, self.home) != appid)
+        return {"spec": spec, "present": present, "existing": existing, "stale": stale}
+
+    def set_shortcut(self, app_id, appid, owned=False):
+        """Record the Steam entry (appid 0: none). Owned entries were made by Decktainium and are removed with it."""
+        with self.lock:
+            a = self.get(app_id)
+            a["steamAppId"], a["steamOwned"] = int(appid or 0), bool(owned and appid)
+            self.save()
+            return self.view(a)
 
     def decky_installed(self, app_id, tag):
         """The UI reports that Decky finished installing a plugin release."""

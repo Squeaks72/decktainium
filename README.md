@@ -55,6 +55,17 @@ Projects the Armada Store keeps up to date are refused, so the two never fight o
   to the previous one.
 - **Self-update:** Decktainium tracks its own repository, so it updates itself the same way.
 
+## Steam library entries
+
+Tick **Add to my Steam library** in a project's settings and Decktainium keeps an entry for it in your Steam
+library: AppImages, programs, Flatpak bundles and Android apps (through Lepton). The entry is added once the app
+is installed, survives updates, and follows the app if you change where it installs.
+
+- An entry you already made for the same app is reused, never duplicated. Unticking leaves your entry alone.
+- Unticking removes an entry Decktainium made. So does removing the project together with its file.
+- If you delete the entry in Steam, Decktainium takes that as your choice and unticks the box.
+- On ArmadaOS entries launch through `armada-game-launch`, like the Armada Store's, so per-game settings apply.
+
 ## Privacy and security
 
 - **Permissions:** the backend runs as your user, not root. Everything it installs goes into your home folder.

@@ -1,0 +1,24 @@
+# Build output and dependencies
+node_modules/
+dist/
+out/
+*.zip
+.pnpm-store/
+
+# Python
+__pycache__/
+*.pyc
+
+# Runtime data must never be committed: settings hold the optional GitHub token
+settings/
+*.token
+token
+.env
+.env.*
+*.log
+
+# Editors / OS
+.vscode/settings.json
+.idea/
+.DS_Store
+decky.pyi

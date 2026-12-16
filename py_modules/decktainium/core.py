@@ -1,0 +1,436 @@
+"""Decktainium's model: tracked projects, update checks and installs. No Decky imports, so it can be tested alone.
+
+Files (in the plugin's settings folder, never in the repository):
+  apps.json       the tracked projects
+  settings.json   check interval, notifications
+  github-token    optional GitHub token, mode 0600; never logged and never sent to the UI
+"""
+import json, os, re, shutil, threading, time
+
+from . import assets, install, sources, versions
+from .install import InstallError
+
+SELF = {"host": "github.com", "owner": "Squeaks72", "repo": "decktainium", "name": "Decktainium", "kind": "decky",
+        "deckyName": "Decktainium"}
+DEFAULT_SETTINGS = {"checkHours": 6, "notify": True}
+POLICIES = ("notify", "auto")
+
+
+def slug(owner, repo):
+    return re.sub(r"[^a-z0-9._-]+", "-", f"{owner}-{repo}".lower())
+
+
+class Manager:
+    def __init__(self, settings_dir, runtime_dir, log_dir, home, decky_home, emit=None, now=time.time):
+        self.settings_dir, self.runtime_dir, self.log_dir = settings_dir, runtime_dir, log_dir
+        self.home, self.decky_home = home, decky_home
+        self.emit = emit or (lambda *a: None)
+        self.now = now
+        self.lock = threading.RLock()            # guards self.apps / files
+        self.job_lock = threading.Lock()         # one download/install at a time
+        self.cancel = threading.Event()
+        self.prepared = {}                       # (id, tag) -> dict(root, argv): archive releases waiting for consent
+        self.status = {}                         # id -> short progress text, for the UI
+        for d in (settings_dir, runtime_dir, log_dir):
+            os.makedirs(d, exist_ok=True)
+        self.apps = self._load("apps.json", [])
+        self.settings = dict(DEFAULT_SETTINGS, **self._load("settings.json", {}))
+        self.last_check = 0.0
+
+    # ------------------------------------------------------------------ storage
+    def _path(self, name):
+        return os.path.join(self.settings_dir, name)
+
+    def _load(self, name, default):
+        try:
+            with open(self._path(name)) as f:
+                data = json.load(f)
+            return data if isinstance(data, type(default)) else default
+        except (OSError, ValueError):
+            return default
+
+    def _save(self, name, data):
+        tmp = self._path(name) + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=1)
+        os.replace(tmp, self._path(name))
+
+    def save(self):
+        with self.lock:
+            self._save("apps.json", self.apps)
+
+    def token(self):
+        try:
+            with open(self._path("github-token")) as f:
+                return f.read().strip() or None
+        except OSError:
+            return None
+
+    def set_token(self, token):
+        path = self._path("github-token")
+        token = (token or "").strip()
+        if not token:
+            install._rm(path)
+            return False
+        if not re.fullmatch(r"[A-Za-z0-9_]{20,255}", token):
+            raise ValueError("That does not look like a GitHub token")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(token)
+        os.chmod(path, 0o600)
+        return True
+
+    def set_settings(self, changes):
+        with self.lock:
+            if "checkHours" in changes:
+                self.settings["checkHours"] = max(1, min(168, int(changes["checkHours"])))
+            if "notify" in changes:
+                self.settings["notify"] = bool(changes["notify"])
+            self._save("settings.json", self.settings)
+        return self.settings
+
+    # ------------------------------------------------------------------ views
+    def get(self, app_id):
+        for a in self.apps:
+            if a["id"] == app_id:
+                return a
+        raise KeyError(f"Unknown app {app_id}")
+
+    def view(self, a):
+        latest = a.get("latest") or ""
+        update = bool(latest) and versions.newer(latest, a.get("installed")) and latest != a.get("skip") \
+            and not a.get("pinned")
+        target = a.get("target") or ""
+        return dict(a, update=update, status=self.status.get(a["id"], ""), kindLabel=assets.KIND_LABELS.get(a["kind"], ""),
+                    canRollback=bool(a.get("previous")) and (a["kind"] == "archive" or
+                                                             (bool(target) and os.path.exists(target + ".previous"))),
+                    url=sources.repo_url(a["host"], a["owner"], a["repo"]))
+
+    def state(self):
+        with self.lock:
+            self.sync_decky()
+            return {"apps": [self.view(a) for a in self.apps], "settings": self.settings, "hasToken": bool(self.token()),
+                    "lastCheck": self.last_check, "kinds": assets.KIND_LABELS}
+
+    def sync_decky(self):
+        """Decky plugins can be updated by Decky itself: read the version that is really installed."""
+        for a in self.apps:
+            if a["kind"] == "decky" and a.get("deckyName"):
+                v = install.installed_decky_version(self.decky_home, a["deckyName"])
+                if v and not (a.get("installed") and versions.key(a["installed"])[:2] == versions.key(v)[:2]):
+                    a["installed"] = self._tag_for(a, v)
+                elif v is None and a.get("installed") and a.get("installedBy") == "decktainium":   # removed in Decky
+                    a["installed"] = ""
+
+    def _tag_for(self, a, version):
+        for tag in a.get("tags") or []:
+            if versions.key(tag)[:2] == versions.key(version)[:2]:
+                return tag
+        return version
+
+    # ------------------------------------------------------------------ looking up a project
+    def inspect(self, url, prerelease=False):
+        host, owner, repo = sources.parse_repo(url)
+        rels = sources.releases(host, owner, repo, self.token())
+        if not rels:
+            raise sources.SourceError("This project has no releases to install from")
+        shown = [r for r in rels if prerelease or not r["prerelease"]] or rels
+        latest = shown[0]
+        best = assets.pick(latest["assets"])
+        return {
+            "host": host, "owner": owner, "repo": repo, "name": repo, "url": sources.repo_url(host, owner, repo),
+            "releases": [{"tag": r["tag"], "name": r["name"], "prerelease": r["prerelease"], "published": r["published"],
+                          "notes": r["notes"][:4000],
+                          "assets": [dict(c, label=f"{c['name']} ({assets.KIND_LABELS[c['kind']]})")
+                                     for c in assets.candidates(r["assets"])]} for r in shown],
+            "suggestion": self.suggest(repo, best) if best else None,
+        }
+
+    def suggest(self, repo, asset):
+        kind = asset["kind"]
+        return {"asset": asset["name"], "kind": kind, "target": self.default_target(kind, repo, asset["name"]),
+                "command": ""}
+
+    def default_target(self, kind, name, asset_name=""):
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "app"
+        return {"appimage": f"~/Applications/{safe}.AppImage", "binary": f"~/.local/bin/{safe.lower()}",
+                "apk": f"~/Applications/Android/{safe}.apk",
+                "file": f"~/Downloads/{asset_name or safe}"}.get(kind, "")
+
+    # ------------------------------------------------------------------ tracking
+    def add(self, spec):
+        host, owner, repo = sources.parse_repo(spec.get("url") or f"{spec.get('host')}/{spec.get('owner')}/{spec.get('repo')}")
+        kind = spec.get("kind")
+        if kind not in assets.KINDS:
+            raise ValueError("Pick what kind of download this is")
+        with self.lock:
+            app_id = slug(owner, repo)
+            if any(a["id"] == app_id for a in self.apps):
+                raise ValueError("This project is already tracked")
+            tag = spec.get("tag") or ""
+            a = {
+                "id": app_id, "host": host, "owner": owner, "repo": repo,
+                "name": (spec.get("name") or repo).strip()[:60], "kind": kind,
+                "pattern": spec.get("pattern") or (assets.pattern_for(spec["asset"], tag) if spec.get("asset") else ""),
+                "target": spec.get("target") or self.default_target(kind, spec.get("name") or repo, spec.get("asset", "")),
+                "command": spec.get("command") or "",
+                "policy": spec.get("policy") if spec.get("policy") in POLICIES else "notify",
+                "prerelease": bool(spec.get("prerelease")),
+                "installed": "", "installedBy": "", "previous": "", "skip": "", "pinned": False,
+                "latest": "", "tags": [], "notes": "", "releaseUrl": "", "checked": 0, "error": "", "verified": None,
+                "deckyName": spec.get("deckyName") or "", "added": self.now(),
+            }
+            if kind in ("archive", "decky", "flatpak"):
+                a["target"] = ""
+            elif a["target"]:
+                a["target"] = install.expand(a["target"], self.home)
+            if spec.get("adopt"):
+                a["installed"], a["installedBy"] = spec.get("adoptTag") or tag, "adopt"
+            self.apps.append(a)
+            self.save()
+        return self.view(a)
+
+    def ensure_self(self, version):
+        """Decktainium tracks its own repository, so it updates like everything else."""
+        with self.lock:
+            app_id = slug(SELF["owner"], SELF["repo"])
+            if not any(a["id"] == app_id for a in self.apps):
+                self.apps.insert(0, {
+                    "id": app_id, **SELF, "pattern": r"^Decktainium.*\.zip$", "target": "", "command": "", "policy": "notify",
+                    "prerelease": False, "installed": f"v{version}" if version else "", "installedBy": "self", "previous": "",
+                    "skip": "", "pinned": False, "latest": "", "tags": [], "notes": "", "releaseUrl": "", "checked": 0,
+                    "error": "", "verified": None, "added": self.now()})
+                self.save()
+
+    def change(self, app_id, changes):
+        allowed = {"name", "policy", "prerelease", "pinned", "skip", "pattern", "target", "command", "installed", "kind"}
+        with self.lock:
+            a = self.get(app_id)
+            for k, v in changes.items():
+                if k not in allowed:
+                    raise ValueError(f"Cannot change {k}")
+                if k == "policy" and v not in POLICIES:
+                    raise ValueError("Unknown update policy")
+                if k == "kind" and v not in assets.KINDS:
+                    raise ValueError("Unknown kind")
+                if k == "target" and v and a["kind"] not in ("archive", "decky", "flatpak"):
+                    v = install.expand(v, self.home)
+                if k == "pattern" and v:
+                    re.compile(v)
+                if k == "installed":
+                    a["installedBy"] = "adopt"
+                a[k] = v
+            self.save()
+            return self.view(a)
+
+    def remove(self, app_id, uninstall=False):
+        with self.lock:
+            a = self.get(app_id)
+            removed = []
+            if uninstall and a["kind"] in ("appimage", "binary", "file", "apk") and a.get("target"):
+                for p in (a["target"], a["target"] + ".previous"):
+                    if os.path.exists(p):
+                        install._rm(p)
+                        removed.append(p)
+            shutil.rmtree(os.path.join(self.runtime_dir, a["id"]), ignore_errors=True)
+            self.apps = [x for x in self.apps if x["id"] != app_id]
+            self.save()
+            return removed
+
+    # ------------------------------------------------------------------ checking
+    def check(self, app_id=None):
+        """Look up the newest release of one app or all; returns the apps that have an update."""
+        token = self.token()
+        with self.lock:
+            todo = [self.get(app_id)] if app_id else list(self.apps)
+        updates = []
+        for a in todo:
+            try:
+                rels = sources.releases(a["host"], a["owner"], a["repo"], token)
+                usable = [r for r in rels if (a["prerelease"] or not r["prerelease"])
+                          and assets.pick(r["assets"], a.get("pattern"), a["kind"])]
+                with self.lock:
+                    a["tags"] = [r["tag"] for r in rels][:30]
+                    a["error"] = "" if usable else "No release has a matching download"
+                    if usable:
+                        a["latest"], a["notes"] = usable[0]["tag"], usable[0]["notes"][:8000]
+                        a["releaseUrl"] = usable[0]["url"]
+                    a["checked"] = self.now()
+            except sources.SourceError as e:
+                with self.lock:
+                    a["error"], a["checked"] = str(e), self.now()
+            if self.view(a)["update"]:
+                updates.append(a["id"])
+        with self.lock:
+            self.last_check = self.now()
+            self.save()
+        return updates
+
+    def due(self):
+        return self.now() - self.last_check >= self.settings["checkHours"] * 3600
+
+    # ------------------------------------------------------------------ installing
+    def _release(self, a, tag=None):
+        rels = sources.releases(a["host"], a["owner"], a["repo"], self.token(), limit=30)
+        pool = rels if tag else [r for r in rels if a["prerelease"] or not r["prerelease"]]
+        for r in pool:
+            if (not tag or r["tag"] == tag):
+                asset = assets.pick(r["assets"], a.get("pattern"), a["kind"])
+                if asset:
+                    return r, asset
+                if tag:
+                    break
+        raise InstallError(f"No matching download in {tag or 'the latest release'}")
+
+    def _progress(self, a, what):
+        def report(done, total):
+            pct = f" {done * 100 // total}%" if total else f" {done >> 20} MB"
+            self.status[a["id"]] = what + pct
+            self.emit("progress", a["id"], self.status[a["id"]])
+        return report
+
+    def _fetch(self, a, release, asset):
+        """Download one asset into the app's cache folder and verify it when the release publishes a checksum."""
+        folder = os.path.join(self.runtime_dir, a["id"], "downloads")
+        shutil.rmtree(folder, ignore_errors=True)
+        path = os.path.join(folder, asset["name"])
+        got = install.download(asset["url"], path, self._progress(a, "Downloading"), self.cancel, asset.get("size", 0))
+        want = asset.get("sha256") or ""
+        if not want:
+            for src in assets.checksum_sources(release["assets"], asset["name"]):
+                try:
+                    want = assets.find_sha256(sources.fetch_text(src["url"]), asset["name"]) or ""
+                except sources.SourceError:
+                    continue
+                if want:
+                    break
+        if want and want != got:
+            install._rm(path)
+            raise InstallError("Checksum mismatch: the download was discarded")
+        return path, got, bool(want)
+
+    def install(self, app_id, tag=None, confirmed=False):
+        """Install or update. Returns a dict telling the UI what happened or what it must do next:
+             {"done": True, ...}                          installed
+             {"confirm": {...}}                           archive: show the install command and script first
+             {"decky": {url, name, version, sha256}}      Decky plugin: the UI installs it through Decky
+        """
+        if not self.job_lock.acquire(blocking=False):
+            raise InstallError("Another install is running")
+        a = self.get(app_id)
+        try:
+            self.cancel.clear()
+            release, asset = self._release(a, tag)
+            tag = release["tag"]
+            key = (app_id, tag)
+            if a["kind"] == "archive" and key in self.prepared and confirmed:
+                return self._run_archive(a, tag, **self.prepared.pop(key))
+            path, sha, verified = self._fetch(a, release, asset)
+            a["verified"] = verified
+            kind = a["kind"]
+            if kind == "decky":
+                info = install.decky_plugin_info(path)
+                if not info:
+                    raise InstallError("This download is not a Decky plugin")
+                with self.lock:
+                    a["deckyName"] = info[0]
+                    self.save()
+                # Decky installs from the verified local copy (it checks the hash again) and shows its own prompt
+                return {"decky": {"artifact": "file://" + path, "name": info[0], "version": info[1] or tag.lstrip("v"),
+                                  "sha256": sha, "tag": tag, "installed": bool(a.get("installed"))}}
+            if kind == "archive":
+                dest = install.extract(path, os.path.join(self.runtime_dir, a["id"], "releases", re.sub(r"[^\w.-]", "_", tag)))
+                install._rm(path)
+                root = install.content_root(dest)
+                argv = install.find_command(root, a.get("command", ""))
+                if not confirmed:
+                    script, text = install.preview(argv, root)
+                    self.prepared[key] = {"root": root, "argv": argv}
+                    return {"confirm": {"tag": tag, "command": " ".join(os.path.relpath(x, root) if x.startswith(root) else x
+                                                                        for x in argv),
+                                        "script": script, "preview": text, "verified": verified}}
+                return self._run_archive(a, tag, root, argv)
+            if kind == "flatpak":
+                self.status[app_id] = "Installing"
+                install.install_flatpak(path, self.home, asset["name"])
+                install._rm(path)
+            else:                                         # appimage, binary, apk, file
+                target = install.expand(a["target"] or self.default_target(kind, a["name"], asset["name"]), self.home)
+                install.replace_file(path, target, executable=kind in ("appimage", "binary"))
+                a["target"] = target
+            return self._installed(a, tag, verified)
+        finally:
+            self.status.pop(app_id, None)
+            self.job_lock.release()
+
+    def _run_archive(self, a, tag, root, argv):
+        self.status[a["id"]] = "Running install script"
+        self.emit("progress", a["id"], self.status[a["id"]])
+        log = os.path.join(self.log_dir, f"{a['id']}.log")
+        install.run_command(argv, root, self.home, log, self.cancel)
+        result = self._installed(a, tag, a.get("verified"))
+        self._prune_releases(a)
+        return result
+
+    def _prune_releases(self, a):
+        """Keep the installed release and the one before it (for rollback)."""
+        base = os.path.join(self.runtime_dir, a["id"], "releases")
+        keep = {re.sub(r"[^\w.-]", "_", t) for t in (a.get("installed"), a.get("previous")) if t}
+        for d in os.listdir(base) if os.path.isdir(base) else []:
+            if d not in keep:
+                shutil.rmtree(os.path.join(base, d), ignore_errors=True)
+
+    def _installed(self, a, tag, verified):
+        with self.lock:
+            if a.get("installed") and a["installed"] != tag:
+                a["previous"] = a["installed"]
+            a["installed"], a["installedBy"], a["verified"], a["error"] = tag, "decktainium", verified, ""
+            if a.get("skip") == tag:
+                a["skip"] = ""
+            self.save()
+        self.emit("installed", a["id"], a["name"], tag)
+        return {"done": True, "tag": tag, "verified": verified}
+
+    def decky_installed(self, app_id, tag):
+        """The UI reports that Decky finished installing a plugin release."""
+        a = self.get(app_id)
+        return self._installed(a, tag, a.get("verified"))
+
+    def rollback(self, app_id):
+        if not self.job_lock.acquire(blocking=False):
+            raise InstallError("Another install is running")
+        try:
+            a = self.get(app_id)
+            prev = a.get("previous")
+            if not prev:
+                raise InstallError("No previous version to go back to")
+            if a["kind"] == "archive":
+                root = os.path.join(self.runtime_dir, a["id"], "releases", re.sub(r"[^\w.-]", "_", prev))
+                if not os.path.isdir(root):
+                    raise InstallError("The previous release is no longer kept")
+                root = install.content_root(root)
+                install.run_command(install.find_command(root, a.get("command", "")), root, self.home,
+                                    os.path.join(self.log_dir, f"{a['id']}.log"), self.cancel)
+            elif a["kind"] in ("appimage", "binary", "apk", "file"):
+                install.rollback_file(a["target"])
+            else:
+                raise InstallError("Rollback is not available for this kind of app")
+            with self.lock:
+                a["previous"], a["installed"] = a["installed"], prev
+                a["skip"] = a["previous"]          # don't offer the version we just left straight back
+                self.save()
+            return self.view(a)
+        finally:
+            self.job_lock.release()
+
+    def log(self, app_id):
+        try:
+            with open(os.path.join(self.log_dir, f"{app_id}.log"), errors="replace") as f:
+                return f.read()[-20000:]
+        except OSError:
+            return ""
+
+    def auto_candidates(self):
+        """Apps set to update automatically that have an update waiting."""
+        with self.lock:
+            return [a["id"] for a in self.apps if a.get("policy") == "auto" and self.view(a)["update"]]

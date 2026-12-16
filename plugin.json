@@ -1,0 +1,11 @@
+{
+  "name": "Decktainium",
+  "author": "Squeaks72",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["utility", "updater"],
+    "description": "Install and update apps, plugins and tools straight from GitHub and Forgejo releases, like Obtainium for Decky.",
+    "image": ""
+  }
+}

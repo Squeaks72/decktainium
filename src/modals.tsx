@@ -1,0 +1,261 @@
+import { ConfirmModal, DialogButton, DropdownItem, Field, Focusable, ModalRoot, showModal, SliderField, TextField,
+  ToggleField } from "@decky/ui";
+import { useState } from "react";
+import { addApp, App, changeApp, check, Inspection, inspect, isErr, Kind, readLog, removeApp, rollback, setSettings,
+  setToken, State } from "./api";
+import { ago, runInstall, toast } from "./actions";
+
+const KIND_OPTIONS: { data: Kind; label: string }[] = [
+  { data: "appimage", label: "AppImage" },
+  { data: "decky", label: "Decky plugin" },
+  { data: "apk", label: "Android app (Lepton)" },
+  { data: "flatpak", label: "Flatpak bundle" },
+  { data: "archive", label: "Archive + install script" },
+  { data: "binary", label: "Program (~/.local/bin)" },
+  { data: "file", label: "Download only" },
+];
+const HAS_TARGET: Kind[] = ["appimage", "apk", "binary", "file"];
+const row = { display: "flex", gap: "8px", marginTop: "12px" } as const;
+const muted = { opacity: 0.7, fontSize: "12px" } as const;
+const notesStyle = { maxHeight: "22vh", overflowY: "auto", whiteSpace: "pre-wrap", fontSize: "12px",
+  background: "rgba(0,0,0,0.3)", padding: "8px", borderRadius: "4px" } as const;
+
+// ------------------------------------------------------------------ add a project
+export function AddModal({ closeModal, onDone }: { closeModal?: () => void; onDone: () => void }) {
+  const [url, setUrl] = useState("");
+  const [pre, setPre] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [info, setInfo] = useState<Inspection | null>(null);
+  const [error, setError] = useState("");
+  const [rel, setRel] = useState(0);
+  const [asset, setAsset] = useState("");
+  const [kind, setKind] = useState<Kind>("appimage");
+  const [name, setName] = useState("");
+  const [target, setTarget] = useState("");
+  const [command, setCommand] = useState("");
+  const [auto, setAuto] = useState(false);
+  const [adopt, setAdopt] = useState(false);
+
+  const lookUp = async () => {
+    setBusy(true);
+    setError("");
+    const r = await inspect(url, pre);
+    setBusy(false);
+    if (isErr(r)) {
+      setError(r.error);
+      setInfo(null);
+      return;
+    }
+    setInfo(r);
+    setRel(0);
+    setName(r.name);
+    if (r.suggestion) {
+      setAsset(r.suggestion.asset);
+      setKind(r.suggestion.kind);
+      setTarget(r.suggestion.target);
+    } else {
+      setError("No download in the latest release fits this device. Pick one yourself below if it should.");
+    }
+  };
+
+  const release = info?.releases[rel];
+  const assets = release?.assets ?? [];
+
+  const save = async (installNow: boolean) => {
+    if (!info || !release) return;
+    setBusy(true);
+    const r = await addApp({ url: info.url, name, kind, asset, tag: release.tag, target, command,
+      policy: auto ? "auto" : "notify", prerelease: pre, adopt, adoptTag: release.tag });
+    setBusy(false);
+    if (isErr(r)) {
+      setError(r.error);
+      return;
+    }
+    closeModal?.();
+    onDone();
+    if (installNow) {
+      await check(r.id);
+      await runInstall(r, release.tag, onDone);
+    } else {
+      toast(r.name, adopt ? `Tracking, marked ${release.tag} as installed` : "Tracking for updates");
+    }
+  };
+
+  return (
+    <ModalRoot closeModal={closeModal}>
+      <div style={{ fontSize: "20px", fontWeight: 600, marginBottom: "8px" }}>Add a project</div>
+      <TextField label="Repository link" description="github.com/owner/project, or a Codeberg / Forgejo link"
+        value={url} onChange={(e) => setUrl(e.target.value)} />
+      <ToggleField label="Include pre-releases" checked={pre} onChange={setPre} />
+      <Focusable style={row}>
+        <DialogButton disabled={busy || !url.trim()} onClick={lookUp}>{busy && !info ? "Looking up…" : "Look up releases"}</DialogButton>
+      </Focusable>
+      {error && <div style={{ color: "#ff8080", marginTop: "8px" }}>{error}</div>}
+      {info && release && (
+        <>
+          <DropdownItem label="Release" rgOptions={info.releases.map((r, i) => ({ data: i,
+            label: `${r.tag}${r.prerelease ? " (pre-release)" : ""}` }))} selectedOption={rel}
+            onChange={(o) => setRel(o.data)} />
+          <DropdownItem label="Download" rgOptions={assets.map((a) => ({ data: a.name, label: a.label }))}
+            selectedOption={asset} onChange={(o) => {
+              setAsset(o.data);
+              const a = assets.find((x) => x.name === o.data);
+              if (a) setKind(a.kind);
+            }} />
+          <DropdownItem label="Install as" rgOptions={KIND_OPTIONS} selectedOption={kind} onChange={(o) => setKind(o.data)} />
+          <TextField label="Name" value={name} onChange={(e) => setName(e.target.value)} />
+          {HAS_TARGET.includes(kind) && (
+            <TextField label="Install to" description="The file is replaced on each update; the old one is kept for rollback"
+              value={target} onChange={(e) => setTarget(e.target.value)} />
+          )}
+          {kind === "archive" && (
+            <TextField label="Install command (optional)"
+              description="Relative to the unpacked release. Empty: install.sh or a similar script is found automatically"
+              value={command} onChange={(e) => setCommand(e.target.value)} />
+          )}
+          {kind === "apk" && <div style={muted}>Updates replace the APK file; Lepton reinstalls it at the next launch.
+            The first time, import it from the Armada Store's Android tab.</div>}
+          <ToggleField label="Update automatically" checked={auto} onChange={setAuto}
+            description={kind === "archive" ? "Runs each new release's install script without asking. Only for projects you trust."
+              : kind === "decky" ? "Decky still shows its install prompt" : "Otherwise you get a notification"} />
+          <ToggleField label={`Already installed (${release.tag})`} checked={adopt} onChange={setAdopt}
+            description="Track an app you installed yourself, without downloading it again" />
+          <Focusable style={row}>
+            {!adopt && <DialogButton disabled={busy || !asset} onClick={() => save(true)}>Install</DialogButton>}
+            <DialogButton disabled={busy || !asset} onClick={() => save(false)}>{adopt ? "Track" : "Track only"}</DialogButton>
+          </Focusable>
+        </>
+      )}
+    </ModalRoot>
+  );
+}
+
+// ------------------------------------------------------------------ one tracked project
+export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: () => void; onDone: () => void }) {
+  const [a, setA] = useState(app);
+  const [busy, setBusy] = useState(false);
+  const [version, setVersion] = useState(app.latest || app.tags[0] || "");
+  const [target, setTarget] = useState(app.target);
+  const [command, setCommand] = useState(app.command);
+  const [pattern, setPattern] = useState(app.pattern);
+
+  const change = async (c: Record<string, unknown>) => {
+    const r = await changeApp(a.id, c);
+    if (isErr(r)) toast(a.name, r.error);
+    else setA(r);
+    onDone();
+  };
+  const act = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await fn();
+    } finally {
+      setBusy(false);
+      onDone();
+    }
+  };
+  const install = (tag: string) => act(async () => {
+    closeModal?.();
+    await runInstall(a, tag, onDone);
+  });
+
+  const state = a.error ? a.error : a.update ? `Update available: ${a.latest}` : a.installed ? "Up to date" : "Not installed";
+  return (
+    <ModalRoot closeModal={closeModal}>
+      <div style={{ fontSize: "20px", fontWeight: 600 }}>{a.name}</div>
+      <div style={muted}>{a.url} · {a.kindLabel}</div>
+      <Field label="Installed" bottomSeparator="none">{a.installed || "—"}{a.verified === false ? " (unverified)" : ""}</Field>
+      <Field label="Latest" bottomSeparator="none">{a.latest || "—"} · checked {ago(a.checked)}</Field>
+      <div style={{ margin: "6px 0", color: a.error ? "#ff8080" : undefined }}>{a.status || state}</div>
+      {a.notes && <Focusable style={notesStyle} onActivate={() => {}}>{a.notes}</Focusable>}
+      <Focusable style={row}>
+        <DialogButton disabled={busy || !a.latest} onClick={() => install(a.latest)}>
+          {a.update ? `Update to ${a.latest}` : a.installed ? "Reinstall" : "Install"}
+        </DialogButton>
+        <DialogButton disabled={busy} onClick={() => act(async () => {
+          const r = await check(a.id);
+          if (isErr(r)) toast(a.name, r.error);
+        })}>Check now</DialogButton>
+        {a.canRollback && <DialogButton disabled={busy} onClick={() => act(async () => {
+          const r = await rollback(a.id);
+          if (isErr(r)) toast(a.name, r.error);
+          else { setA(r); toast(a.name, `Back to ${r.installed}`); }
+        })}>Roll back to {a.previous}</DialogButton>}
+        {a.update && <DialogButton disabled={busy} onClick={() => change({ skip: a.latest })}>Skip {a.latest}</DialogButton>}
+      </Focusable>
+      <ToggleField label="Update automatically" checked={a.policy === "auto"}
+        description={a.kind === "archive" ? "Runs each new release's install script without asking" : undefined}
+        onChange={(v) => change({ policy: v ? "auto" : "notify" })} />
+      <ToggleField label="Include pre-releases" checked={a.prerelease} onChange={(v) => change({ prerelease: v })} />
+      <ToggleField label="Pause updates for this app" checked={a.pinned} onChange={(v) => change({ pinned: v })} />
+      {a.tags.length > 0 && (
+        <Focusable style={{ display: "flex", gap: "8px", alignItems: "flex-end" }}>
+          <div style={{ flex: 1 }}>
+            <DropdownItem label="Install a specific version" rgOptions={a.tags.map((t) => ({ data: t, label: t }))}
+              selectedOption={version} onChange={(o) => setVersion(o.data)} />
+          </div>
+          <DialogButton style={{ width: "auto", marginBottom: "8px" }} disabled={busy || !version}
+            onClick={() => install(version)}>Install</DialogButton>
+        </Focusable>
+      )}
+      <DropdownItem label="Installed version is" description="Correct it if you updated the app yourself"
+        rgOptions={[{ data: "", label: "not installed" }, ...a.tags.map((t) => ({ data: t, label: t }))]}
+        selectedOption={a.installed} onChange={(o) => change({ installed: o.data })} />
+      {HAS_TARGET.includes(a.kind) && <TextField label="Install to" value={target} onChange={(e) => setTarget(e.target.value)}
+        onBlur={() => target !== a.target && change({ target })} />}
+      {a.kind === "archive" && <TextField label="Install command" description="Empty: found automatically" value={command}
+        onChange={(e) => setCommand(e.target.value)} onBlur={() => command !== a.command && change({ command })} />}
+      <TextField label="Download name pattern" description="Regular expression for the release file" value={pattern}
+        onChange={(e) => setPattern(e.target.value)} onBlur={() => pattern !== a.pattern && change({ pattern })} />
+      <Focusable style={row}>
+        {a.kind === "archive" && <DialogButton onClick={async () => {
+          const text = await readLog(a.id);
+          showModal(<ModalRoot><pre style={{ ...notesStyle, maxHeight: "60vh" }}>
+            {isErr(text) ? text.error : text || "No install has run yet."}</pre></ModalRoot>);
+        }}>Install log</DialogButton>}
+        <DialogButton onClick={() => showModal(<ConfirmModal strTitle={`Stop tracking ${a.name}?`}
+          strDescription={HAS_TARGET.includes(a.kind) ? `Delete ${a.target} as well, or keep the file?`
+            : "Decktainium forgets it. Whatever it installed stays where it is."}
+          strOKButtonText={HAS_TARGET.includes(a.kind) ? "Delete file too" : "Stop tracking"}
+          strMiddleButtonText={HAS_TARGET.includes(a.kind) ? "Keep file" : undefined}
+          bDestructiveWarning
+          onOK={async () => { await removeApp(a.id, HAS_TARGET.includes(a.kind)); closeModal?.(); onDone(); }}
+          onMiddleButton={async () => { await removeApp(a.id, false); closeModal?.(); onDone(); }} />)}>
+          Remove…
+        </DialogButton>
+      </Focusable>
+    </ModalRoot>
+  );
+}
+
+// ------------------------------------------------------------------ settings
+export function SettingsModal({ state, closeModal, onDone }: { state: State; closeModal?: () => void; onDone: () => void }) {
+  const [hours, setHours] = useState(state.settings.checkHours);
+  const [notify, setNotify] = useState(state.settings.notify);
+  const [token, setTok] = useState("");
+  const [hasToken, setHasToken] = useState(state.hasToken);
+  return (
+    <ModalRoot closeModal={closeModal}>
+      <div style={{ fontSize: "20px", fontWeight: 600, marginBottom: "8px" }}>Decktainium settings</div>
+      <SliderField label="Check for updates every" value={hours} min={1} max={48} step={1} showValue
+        valueSuffix=" h" onChange={(v) => { setHours(v); setSettings({ checkHours: v }).then(onDone); }} />
+      <ToggleField label="Notify me about updates" checked={notify}
+        onChange={(v) => { setNotify(v); setSettings({ notify: v }).then(onDone); }} />
+      <TextField label="GitHub token (optional)" bIsPassword value={token} onChange={(e) => setTok(e.target.value)}
+        description={hasToken ? "A token is saved. Without one GitHub allows 60 checks an hour, plenty for a few dozen apps."
+          : "Only needed if you track many projects. A token with no scopes is enough; it stays on this device."} />
+      <Focusable style={row}>
+        <DialogButton disabled={!token} onClick={async () => {
+          const r = await setToken(token);
+          if (isErr(r)) toast("Decktainium", r.error);
+          else { setTok(""); setHasToken(true); toast("Decktainium", "Token saved"); onDone(); }
+        }}>Save token</DialogButton>
+        {hasToken && <DialogButton onClick={async () => {
+          await setToken("");
+          setHasToken(false);
+          onDone();
+        }}>Remove token</DialogButton>}
+      </Focusable>
+    </ModalRoot>
+  );
+}

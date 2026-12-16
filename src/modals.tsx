@@ -1,5 +1,5 @@
-import { ConfirmModal, DialogButton, DropdownItem, Field, Focusable, ModalRoot, showModal, SliderField, TextField,
-  ToggleField } from "@decky/ui";
+import { ConfirmModal, DialogBody, DialogButton, DialogHeader, DropdownItem, Field, Focusable, ModalRoot, showModal,
+  SliderField, TextField, ToggleField } from "@decky/ui";
 import { useState } from "react";
 import { addApp, App, changeApp, check, getState, Inspection, inspect, isErr, Kind, readLog, removeApp, rollback,
   setSettings, setToken, State } from "./api";
@@ -82,8 +82,10 @@ export function AddModal({ closeModal, onDone }: { closeModal?: () => void; onDo
   };
 
   return (
+    // DialogBody is Steam's scroll container: it follows the controller's focus
     <ModalRoot closeModal={closeModal}>
-      <div style={{ fontSize: "20px", fontWeight: 600, marginBottom: "8px" }}>Add a project</div>
+      <DialogHeader>Add a project</DialogHeader>
+      <DialogBody>
       <TextField label="Repository link" description="github.com/owner/project, or a Codeberg / Forgejo link"
         value={url} onChange={(e) => setUrl(e.target.value)} />
       <ToggleField label="Include pre-releases" checked={pre} onChange={setPre} />
@@ -126,6 +128,7 @@ export function AddModal({ closeModal, onDone }: { closeModal?: () => void; onDo
           </Focusable>
         </>
       )}
+      </DialogBody>
     </ModalRoot>
   );
 }
@@ -177,9 +180,12 @@ export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: (
   const state = a.error ? a.error : a.update ? `Update available: ${a.latest}` : a.installed ? "Up to date" : "Not installed";
   return (
     <ModalRoot closeModal={closeModal}>
+      <DialogHeader>{a.name}</DialogHeader>
+      <DialogBody>
       {/* focusable, so the controller can move back up to the information */}
-      <Field focusable label={<span style={{ fontSize: "20px", fontWeight: 600 }}>{a.name}</span>}
-        description={`${a.url} · ${a.kindLabel}`} bottomSeparator="none" />
+      <Field focusable label={a.kindLabel} bottomSeparator="none">
+        <span style={muted}>{a.url}</span>
+      </Field>
       <Field focusable label="Installed" bottomSeparator="none">
         {a.installed || "—"}{a.verified === false ? " (unverified)" : ""}
       </Field>
@@ -242,6 +248,7 @@ export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: (
           Remove…
         </DialogButton>
       </Focusable>
+      </DialogBody>
     </ModalRoot>
   );
 }
@@ -254,7 +261,8 @@ export function SettingsModal({ state, closeModal, onDone }: { state: State; clo
   const [hasToken, setHasToken] = useState(state.hasToken);
   return (
     <ModalRoot closeModal={closeModal}>
-      <div style={{ fontSize: "20px", fontWeight: 600, marginBottom: "8px" }}>Decktainium settings</div>
+      <DialogHeader>Decktainium settings</DialogHeader>
+      <DialogBody>
       <SliderField label="Check for updates every" value={hours} min={1} max={48} step={1} showValue
         valueSuffix=" h" onChange={(v) => { setHours(v); setSettings({ checkHours: v }).then(onDone); }} />
       <ToggleField label="Notify me about updates" checked={notify}
@@ -274,6 +282,7 @@ export function SettingsModal({ state, closeModal, onDone }: { state: State; clo
           onDone();
         }}>Remove token</DialogButton>}
       </Focusable>
+      </DialogBody>
     </ModalRoot>
   );
 }

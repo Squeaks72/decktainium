@@ -59,3 +59,21 @@ export function ago(seconds: number): string {
   if (d < 86400) return `${Math.round(d / 3600)} h ago`;
   return `${Math.round(d / 86400)} d ago`;
 }
+
+/** "Today 10:32 AM (just now)", "Dec 14, 9:05 PM (2 d ago)" or "never". */
+export function when(seconds: number): string {
+  if (!seconds) return "never";
+  const t = new Date(seconds * 1000);
+  const today = t.toDateString() === new Date().toDateString();
+  const time = t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const day = today ? "Today" : t.toLocaleDateString([], { month: "short", day: "numeric" });
+  return `${day} ${time} (${ago(seconds)})`;
+}
+
+/** One-line summary of a check, for a toast. */
+export function checkSummary(a: { name: string; error: string; update: boolean; latest: string; installed: string }): string {
+  if (a.error) return a.error;
+  if (a.update) return `Update available: ${a.latest}`;
+  if (!a.installed) return a.latest ? `Latest release: ${a.latest}` : "No release found";
+  return `Up to date (${a.installed})`;
+}

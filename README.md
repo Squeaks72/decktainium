@@ -24,7 +24,7 @@ signatures). You can override the choice, and the pattern keeps matching in late
 
 ## Updates
 
-- **Checks:** Decktainium checks every 6 hours by default, and whenever you press *Check for updates*. It shows a notification when something is new.
+- **Checks:** Decktainium checks every 12 hours by default, and whenever you press *Check for updates*. It shows a notification when something is new.
 - **Notify or automatic:** each project is set to *notify* (the default) or *update automatically*. For install-script
   projects, automatic updates run the new script without asking, so only turn that on for projects you trust.
 - **Verification:** downloads are checked against the release's SHA-256 when the release publishes one, either GitHub's

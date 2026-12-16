@@ -1,9 +1,9 @@
 import { ConfirmModal, DialogButton, DropdownItem, Field, Focusable, ModalRoot, showModal, SliderField, TextField,
   ToggleField } from "@decky/ui";
 import { useState } from "react";
-import { addApp, App, changeApp, check, Inspection, inspect, isErr, Kind, readLog, removeApp, rollback, setSettings,
-  setToken, State } from "./api";
-import { ago, runInstall, toast } from "./actions";
+import { addApp, App, changeApp, check, getState, Inspection, inspect, isErr, Kind, readLog, removeApp, rollback,
+  setSettings, setToken, State } from "./api";
+import { checkSummary, runInstall, toast, when } from "./actions";
 
 const KIND_OPTIONS: { data: Kind; label: string }[] = [
   { data: "appimage", label: "AppImage" },
@@ -72,9 +72,9 @@ export function AddModal({ closeModal, onDone }: { closeModal?: () => void; onDo
       return;
     }
     closeModal?.();
+    await check(r.id);                       // fill in "Latest" straight away
     onDone();
     if (installNow) {
-      await check(r.id);
       await runInstall(r, release.tag, onDone);
     } else {
       toast(r.name, adopt ? `Tracking, marked ${release.tag} as installed` : "Tracking for updates");
@@ -134,6 +134,7 @@ export function AddModal({ closeModal, onDone }: { closeModal?: () => void; onDo
 export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: () => void; onDone: () => void }) {
   const [a, setA] = useState(app);
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [version, setVersion] = useState(app.latest || app.tags[0] || "");
   const [target, setTarget] = useState(app.target);
   const [command, setCommand] = useState(app.command);
@@ -154,6 +155,20 @@ export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: (
       onDone();
     }
   };
+  const reload = async (): Promise<App | undefined> => {
+    const s = await getState();
+    const fresh = isErr(s) ? undefined : s.apps.find((x) => x.id === a.id);
+    if (fresh) setA(fresh);
+    return fresh;
+  };
+  const checkNow = async () => {
+    setChecking(true);
+    const r = await check(a.id);
+    const fresh = await reload();
+    setChecking(false);
+    onDone();
+    toast(a.name, isErr(r) ? r.error : fresh ? checkSummary(fresh) : "Checked");
+  };
   const install = (tag: string) => act(async () => {
     closeModal?.();
     await runInstall(a, tag, onDone);
@@ -162,20 +177,23 @@ export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: (
   const state = a.error ? a.error : a.update ? `Update available: ${a.latest}` : a.installed ? "Up to date" : "Not installed";
   return (
     <ModalRoot closeModal={closeModal}>
-      <div style={{ fontSize: "20px", fontWeight: 600 }}>{a.name}</div>
-      <div style={muted}>{a.url} · {a.kindLabel}</div>
-      <Field label="Installed" bottomSeparator="none">{a.installed || "—"}{a.verified === false ? " (unverified)" : ""}</Field>
-      <Field label="Latest" bottomSeparator="none">{a.latest || "—"} · checked {ago(a.checked)}</Field>
-      <div style={{ margin: "6px 0", color: a.error ? "#ff8080" : undefined }}>{a.status || state}</div>
+      {/* focusable, so the controller can move back up to the information */}
+      <Field focusable label={<span style={{ fontSize: "20px", fontWeight: 600 }}>{a.name}</span>}
+        description={`${a.url} · ${a.kindLabel}`} bottomSeparator="none" />
+      <Field focusable label="Installed" bottomSeparator="none">
+        {a.installed || "—"}{a.verified === false ? " (unverified)" : ""}
+      </Field>
+      <Field focusable label="Latest" bottomSeparator="none">{a.latest || "—"}</Field>
+      <Field focusable label="Last checked" bottomSeparator="none">{checking ? "checking…" : when(a.checked)}</Field>
+      <Field focusable label="Status" bottomSeparator="none">
+        <span style={{ color: a.error ? "#ff8080" : undefined }}>{a.status || state}</span>
+      </Field>
       {a.notes && <Focusable style={notesStyle} onActivate={() => {}}>{a.notes}</Focusable>}
       <Focusable style={row}>
         <DialogButton disabled={busy || !a.latest} onClick={() => install(a.latest)}>
           {a.update ? `Update to ${a.latest}` : a.installed ? "Reinstall" : "Install"}
         </DialogButton>
-        <DialogButton disabled={busy} onClick={() => act(async () => {
-          const r = await check(a.id);
-          if (isErr(r)) toast(a.name, r.error);
-        })}>Check now</DialogButton>
+        <DialogButton disabled={busy || checking} onClick={checkNow}>{checking ? "Checking…" : "Check now"}</DialogButton>
         {a.canRollback && <DialogButton disabled={busy} onClick={() => act(async () => {
           const r = await rollback(a.id);
           if (isErr(r)) toast(a.name, r.error);

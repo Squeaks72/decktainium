@@ -3,7 +3,7 @@ import { addEventListener, definePlugin, removeEventListener } from "@decky/api"
 import { useCallback, useEffect, useState } from "react";
 import { FaBoxOpen } from "react-icons/fa";
 import { App, cancel, check, deckyInstall, DeckyRequest, getState, isErr, State } from "./api";
-import { ago, runInstall, toast } from "./actions";
+import { runInstall, toast, when } from "./actions";
 import { AddModal, AppModal, SettingsModal } from "./modals";
 
 function describe(a: App): string {
@@ -36,8 +36,10 @@ function Content() {
     setChecking(true);
     const r = await check("");
     setChecking(false);
-    if (isErr(r)) toast("Decktainium", r.error);
-    refresh();
+    await refresh();
+    const n = isErr(r) ? 0 : r.length;
+    toast("Decktainium", isErr(r) ? r.error : n ? `${n} update${n > 1 ? "s" : ""} available`
+      : `Everything is up to date (${state?.apps.length ?? 0} projects checked)`);
   };
 
   const apps = state?.apps ?? [];
@@ -50,7 +52,7 @@ function Content() {
         {error && <PanelSectionRow><div style={{ color: "#ff8080" }}>{error}</div></PanelSectionRow>}
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={checking} onClick={checkAll}
-            description={`Last check ${ago(state?.lastCheck ?? 0)}`}>
+            description={`Last check: ${when(state?.lastCheck ?? 0)}`}>
             {checking ? "Checking…" : "Check for updates"}
           </ButtonItem>
         </PanelSectionRow>

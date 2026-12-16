@@ -12,7 +12,7 @@ from .install import InstallError
 
 SELF = {"host": "github.com", "owner": "Squeaks72", "repo": "decktainium", "name": "Decktainium", "kind": "decky",
         "deckyName": "Decktainium"}
-DEFAULT_SETTINGS = {"checkHours": 6, "notify": True}
+DEFAULT_SETTINGS = {"checkHours": 12, "notify": True}
 POLICIES = ("notify", "auto")
 
 

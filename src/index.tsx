@@ -3,8 +3,8 @@ import { addEventListener, definePlugin, removeEventListener } from "@decky/api"
 import { useCallback, useEffect, useState } from "react";
 import { FaBoxOpen } from "react-icons/fa";
 import { App, cancel, check, deckyInstall, DeckyRequest, getState, isErr, State } from "./api";
-import { budgetLine, runInstall, toast, when } from "./actions";
-import { AddModal, AppModal, SettingsModal } from "./modals";
+import { budgetLine, toast, when } from "./actions";
+import { AddModal, AppModal, SettingsModal, UpdatesModal } from "./modals";
 
 function describe(a: App): string {
   if (a.status) return a.status;
@@ -61,11 +61,13 @@ function Content() {
             {checking ? "Checking…" : "Check for updates"}
           </ButtonItem>
         </PanelSectionRow>
-        {updates.length > 1 && (
+        {updates.length > 0 && (
           <PanelSectionRow>
-            <ButtonItem layout="below" disabled={busy} onClick={async () => {
-              for (const a of updates) await runInstall(a, a.latest, refresh);
-            }}>Update all</ButtonItem>
+            <ButtonItem layout="below" disabled={busy}
+              description={updates.map((a) => a.name).join(", ")}
+              onClick={() => showModal(<UpdatesModal apps={updates} onDone={refresh} />)}>
+              Update all ({updates.length})…
+            </ButtonItem>
           </PanelSectionRow>
         )}
         {state && (

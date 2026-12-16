@@ -3,9 +3,13 @@ import { callable } from "@decky/api";
 export type Kind = "appimage" | "decky" | "apk" | "flatpak" | "archive" | "binary" | "file";
 export type Policy = "notify" | "auto";
 
+export type LinkType = "file" | "feed";   // a fixed download link / a release list in GitHub's format
+
 export interface App {
   id: string;
-  host: string;
+  host: string;               // "link" for a link source
+  link?: string;
+  linkType?: LinkType;
   owner: string;
   repo: string;
   name: string;
@@ -86,6 +90,8 @@ export interface Inspection {
   repo: string;
   name: string;
   url: string;
+  link?: string;
+  linkType?: LinkType;
   releases: Release[];
   suggestion: { asset: string; kind: Kind; target: string; command: string } | null;
 }

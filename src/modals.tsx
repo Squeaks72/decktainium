@@ -64,7 +64,7 @@ export function AddModal({ closeModal, onDone }: { closeModal?: () => void; onDo
   const save = async (installNow: boolean) => {
     if (!info || !release) return;
     setBusy(true);
-    const r = await addApp({ url: info.url, name, kind, asset, tag: release.tag, target, command,
+    const r = await addApp({ url: info.url, link: info.link, linkType: info.linkType, name, kind, asset, tag: release.tag, target, command,
       policy: auto ? "auto" : "notify", prerelease: pre, adopt, adoptTag: release.tag });
     setBusy(false);
     if (isErr(r)) {
@@ -86,13 +86,17 @@ export function AddModal({ closeModal, onDone }: { closeModal?: () => void; onDo
     <ModalRoot closeModal={closeModal}>
       <DialogHeader>Add a project</DialogHeader>
       <DialogBody>
-      <TextField label="Repository link" description="github.com/owner/project, or a Codeberg / Forgejo link"
+      <TextField label="Link"
+        description="A GitHub, Codeberg or Forgejo project, a release list (.json), or a download link that always gives the newest build"
         value={url} onChange={(e) => setUrl(e.target.value)} />
       <ToggleField label="Include pre-releases" checked={pre} onChange={setPre} />
       <Focusable style={row}>
         <DialogButton disabled={busy || !url.trim()} onClick={lookUp}>{busy && !info ? "Looking up…" : "Look up releases"}</DialogButton>
       </Focusable>
       {error && <div style={{ color: "#ff8080", marginTop: "8px" }}>{error}</div>}
+      {info?.linkType === "file" && <div style={{ ...muted, marginTop: "8px" }}>
+        A download link: each new build counts as an update ({release?.tag} is the build there now).</div>}
+      {info?.linkType === "feed" && <div style={{ ...muted, marginTop: "8px" }}>A release list hosted on {info.owner}.</div>}
       {info && release && (
         <>
           <DropdownItem label="Release" rgOptions={info.releases.map((r, i) => ({ data: i,
@@ -180,36 +184,43 @@ export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: (
     await runInstall(a, tag, onDone);
   });
 
-  const state = a.error ? a.error : a.update ? `Update available: ${a.latest}` : a.installed ? "Up to date" : "Not installed";
+  const state = a.error ? a.error : a.update ? `Update available: ${a.installed || "not installed"} → ${a.latest}`
+    : a.installed ? "Up to date" : "Not installed";
   return (
     <ModalRoot closeModal={closeModal}>
       <DialogHeader>{a.name}</DialogHeader>
       <DialogBody>
-      {/* focusable, so the controller can move back up to the information */}
-      <Field focusable label={a.kindLabel} bottomSeparator="none">
-        <span style={muted}>{a.url}</span>
-      </Field>
+      {/* What most people open this for comes first: the actions and what changed */}
+      <Focusable style={{ ...row, marginTop: 0, flexWrap: "wrap" }}>
+        <DialogButton style={{ flex: 1, minWidth: "40%" }} disabled={busy || !a.latest} onClick={() => install(a.latest)}>
+          {a.update ? `Update to ${a.latest}` : a.installed ? "Reinstall" : "Install"}
+        </DialogButton>
+        <DialogButton style={{ flex: 1 }} disabled={busy || checking} onClick={checkNow}>{checking ? "Checking…" : "Check now"}</DialogButton>
+        {a.update && <DialogButton style={{ flex: 1 }} disabled={busy} onClick={() => change({ skip: a.latest })}>
+          Skip {a.latest}</DialogButton>}
+      </Focusable>
+      <div style={{ marginTop: "10px", color: a.error ? "#ff8080" : undefined }}>
+        {a.status || state} <span style={muted}>· checked {checking ? "now…" : when(a.checked)}</span>
+      </div>
+      {a.notes && (
+        <>
+          <div style={{ ...muted, marginTop: "10px", marginBottom: "4px" }}>What's new in {a.latest}</div>
+          {/* focusable so the controller can stop on it; the box scrolls with the mouse or a finger */}
+          <Focusable style={notesStyle} onActivate={() => {}}>{a.notes}</Focusable>
+        </>
+      )}
       <Field focusable label="Installed" bottomSeparator="none">
         {a.installed || "—"}{a.verified === false ? " (unverified)" : ""}
       </Field>
       <Field focusable label="Latest" bottomSeparator="none">{a.latest || "—"}</Field>
-      <Field focusable label="Last checked" bottomSeparator="none">{checking ? "checking…" : when(a.checked)}</Field>
-      <Field focusable label="Status" bottomSeparator="none">
-        <span style={{ color: a.error ? "#ff8080" : undefined }}>{a.status || state}</span>
+      <Field focusable label={a.kindLabel} bottomSeparator="none">
+        <span style={{ ...muted, wordBreak: "break-all" }}>{a.url}</span>
       </Field>
-      {a.notes && <Focusable style={notesStyle} onActivate={() => {}}>{a.notes}</Focusable>}
-      <Focusable style={row}>
-        <DialogButton disabled={busy || !a.latest} onClick={() => install(a.latest)}>
-          {a.update ? `Update to ${a.latest}` : a.installed ? "Reinstall" : "Install"}
-        </DialogButton>
-        <DialogButton disabled={busy || checking} onClick={checkNow}>{checking ? "Checking…" : "Check now"}</DialogButton>
-        {a.canRollback && <DialogButton disabled={busy} onClick={() => act(async () => {
-          const r = await rollback(a.id);
-          if (isErr(r)) toast(a.name, r.error);
-          else { setA(r); toast(a.name, `Back to ${r.installed}`); }
-        })}>Roll back to {a.previous}</DialogButton>}
-        {a.update && <DialogButton disabled={busy} onClick={() => change({ skip: a.latest })}>Skip {a.latest}</DialogButton>}
-      </Focusable>
+      {a.canRollback && <Focusable style={row}><DialogButton disabled={busy} onClick={() => act(async () => {
+        const r = await rollback(a.id);
+        if (isErr(r)) toast(a.name, r.error);
+        else { setA(r); toast(a.name, `Back to ${r.installed}`); }
+      })}>Roll back to {a.previous}</DialogButton></Focusable>}
       <ToggleField label="Update automatically" checked={a.policy === "auto"}
         description={a.kind === "archive" ? "Runs each new release's install script without asking" : undefined}
         onChange={(v) => change({ policy: v ? "auto" : "notify" })} />
@@ -251,6 +262,45 @@ export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: (
           Remove…
         </DialogButton>
       </Focusable>
+      </DialogBody>
+    </ModalRoot>
+  );
+}
+
+// ------------------------------------------------------------------ update several at once
+export function UpdatesModal({ apps, closeModal, onDone }: { apps: App[]; closeModal?: () => void; onDone: () => void }) {
+  const [skip, setSkip] = useState<Set<string>>(new Set());
+  const chosen = apps.filter((a) => !skip.has(a.id));
+  const run = async () => {
+    closeModal?.();
+    let done = 0;
+    for (const a of chosen) {
+      toast("Decktainium", `Updating ${a.name} (${++done} of ${chosen.length})`);
+      await runInstall(a, a.latest, onDone);
+    }
+    onDone();
+  };
+  return (
+    <ModalRoot closeModal={closeModal}>
+      <DialogHeader>Update {apps.length === 1 ? "1 project" : `${apps.length} projects`}</DialogHeader>
+      <DialogBody>
+        <div style={muted}>Untick any you want to leave for now. They stay on the list for next time.</div>
+        <Focusable style={{ ...row, marginBottom: "8px" }}>
+          <DialogButton disabled={!chosen.length} onClick={run}>
+            {chosen.length ? `Update ${chosen.length === apps.length ? "all " : ""}${chosen.length}` : "Nothing selected"}
+          </DialogButton>
+          <DialogButton onClick={() => closeModal?.()}>Cancel</DialogButton>
+        </Focusable>
+        {apps.map((a) => (
+          <ToggleField key={a.id} label={a.name} checked={!skip.has(a.id)}
+            description={`${a.installed || "not installed"} → ${a.latest} · ${a.kindLabel}` +
+              (a.kind === "archive" ? " · runs its install script" : a.kind === "decky" ? " · Decky asks to confirm" : "")}
+            onChange={(on) => setSkip((old) => {
+              const next = new Set(old);
+              if (on) next.delete(a.id); else next.add(a.id);
+              return next;
+            })} />
+        ))}
       </DialogBody>
     </ModalRoot>
   );

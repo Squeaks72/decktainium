@@ -5,7 +5,7 @@ Files (in the plugin's settings folder, never in the repository):
   settings.json   check interval, notifications
   github-token    optional GitHub token, mode 0600; never logged and never sent to the UI
 """
-import json, os, re, shutil, threading, time
+import json, os, re, shutil, threading, time, urllib.parse
 
 from . import assets, install, sources, versions
 from .install import InstallError
@@ -81,6 +81,8 @@ class Manager:
 
     @staticmethod
     def _api_url(a, limit=15):
+        if a["host"] == "link":
+            return a.get("link") or ""
         if a["host"] == "github.com":
             return f"https://api.github.com/repos/{a['owner']}/{a['repo']}/releases?per_page={limit}"
         return f"https://{a['host']}/api/v1/repos/{a['owner']}/{a['repo']}/releases?limit={limit}"
@@ -153,13 +155,19 @@ class Manager:
 
     def view(self, a):
         latest = a.get("latest") or ""
-        update = bool(latest) and versions.newer(latest, a.get("installed")) and latest != a.get("skip") \
-            and not a.get("pinned")
+        # a fixed download link has build stamps, not versions: any different build is the update
+        differs = latest != a.get("installed") if a.get("linkType") == "file" else versions.newer(latest, a.get("installed"))
+        update = bool(latest) and differs and latest != a.get("skip") and not a.get("pinned")
         target = a.get("target") or ""
         return dict(a, update=update, status=self.status.get(a["id"], ""), kindLabel=assets.KIND_LABELS.get(a["kind"], ""),
                     canRollback=bool(a.get("previous")) and (a["kind"] == "archive" or
                                                              (bool(target) and os.path.exists(target + ".previous"))),
-                    url=sources.repo_url(a["host"], a["owner"], a["repo"]))
+                    url=a.get("link") or sources.repo_url(a["host"], a["owner"], a["repo"]))
+
+    def _releases(self, a, limit=15, cache=None, routine=False):
+        if a["host"] == "link":
+            return sources.link_releases(a["link"], a.get("linkType") or "file", cache)
+        return sources.releases(a["host"], a["owner"], a["repo"], self.token(), limit=limit, cache=cache, routine=routine)
 
     def state(self):
         with self.lock:
@@ -188,23 +196,41 @@ class Manager:
 
     # ------------------------------------------------------------------ looking up a project
     def inspect(self, url, prerelease=False):
+        if sources.is_link(url):
+            return self.inspect_link(url, prerelease)
         host, owner, repo = sources.parse_repo(url)
         managed = self.managed_by_store(host, owner, repo)
         if managed:
             raise ValueError(f"The Armada Store already keeps {managed} up to date, so Decktainium leaves it to the store")
         rels = sources.releases(host, owner, repo, self.token())
+        return self._inspection(rels, prerelease, host=host, owner=owner, repo=repo, name=repo,
+                                url=sources.repo_url(host, owner, repo))
+
+    def inspect_link(self, url, prerelease=False):
+        link_type, rels, link = sources.detect_link(url)
+        host = urllib.parse.urlparse(link).hostname or "link"
+        if link_type == "file" and rels:
+            stem = re.sub(r"\.(apk|appimage|zip|tar\.\w+|tgz|flatpak|bin|deb|rpm|7z)$", "", rels[0]["assets"][0]["name"], flags=re.I)
+            name = re.sub(r"[-_ .]+v?\d+(\.\d+)+.*$", "", stem) or stem
+        else:
+            parts = host.split(".")
+            name = parts[-2] if len(parts) >= 2 else host
+        return self._inspection(rels, prerelease, host="link", owner=host, repo=name, name=name, url=link,
+                                link=link, linkType=link_type)
+
+    def _inspection(self, rels, prerelease, **about):
         if not rels:
             raise sources.SourceError("This project has no releases to install from")
         shown = [r for r in rels if prerelease or not r["prerelease"]] or rels
         latest = shown[0]
         best = assets.pick(latest["assets"])
         return {
-            "host": host, "owner": owner, "repo": repo, "name": repo, "url": sources.repo_url(host, owner, repo),
+            **about,
             "releases": [{"tag": r["tag"], "name": r["name"], "prerelease": r["prerelease"], "published": r["published"],
                           "notes": r["notes"][:4000],
                           "assets": [dict(c, label=f"{c['name']} ({assets.KIND_LABELS[c['kind']]})")
                                      for c in assets.candidates(r["assets"])]} for r in shown],
-            "suggestion": self.suggest(repo, best) if best else None,
+            "suggestion": self.suggest(about["name"], best) if best else None,
         }
 
     def suggest(self, repo, asset):
@@ -220,13 +246,20 @@ class Manager:
 
     # ------------------------------------------------------------------ tracking
     def add(self, spec):
-        host, owner, repo = sources.parse_repo(spec.get("url") or f"{spec.get('host')}/{spec.get('owner')}/{spec.get('repo')}")
+        link = (spec.get("link") or "").strip()
+        if link:
+            if "://" not in link:
+                link = "https://" + link
+            host, owner = "link", urllib.parse.urlparse(link).hostname or "link"
+            repo = re.sub(r"[^\w.-]+", "-", spec.get("name") or "app").strip("-").lower() or "app"
+        else:
+            host, owner, repo = sources.parse_repo(spec.get("url") or f"{spec.get('host')}/{spec.get('owner')}/{spec.get('repo')}")
         kind = spec.get("kind")
         if kind not in assets.KINDS:
             raise ValueError("Pick what kind of download this is")
         with self.lock:
             app_id = slug(owner, repo)
-            if any(a["id"] == app_id for a in self.apps):
+            if any(a["id"] == app_id or (link and a.get("link") == link) for a in self.apps):
                 raise ValueError("This project is already tracked")
             target = spec.get("target") or ""
             managed = self.managed_by_store(host, owner, repo,
@@ -246,6 +279,9 @@ class Manager:
                 "latest": "", "tags": [], "notes": "", "releaseUrl": "", "checked": 0, "error": "", "verified": None,
                 "deckyName": spec.get("deckyName") or "", "added": self.now(),
             }
+            if link:
+                a["link"] = link
+                a["linkType"] = spec.get("linkType") if spec.get("linkType") in sources.LINK_TYPES else "file"
             if kind in ("archive", "decky", "flatpak"):
                 a["target"] = ""
             elif a["target"]:
@@ -315,7 +351,6 @@ class Manager:
         last minute is not asked about again; a bulk check is paced, and stops cleanly when GitHub's budget runs low
         (the projects not reached keep their previous result).
         """
-        token = self.token()
         with self.lock:
             todo = [self.get(app_id)] if app_id else list(self.apps)
         updates, checked, reused, paused, sent = [], 0, 0, "", False
@@ -328,8 +363,7 @@ class Manager:
                 if sent and a["host"] == "github.com":
                     time.sleep(PACE_S)
                 try:
-                    rels = sources.releases(a["host"], a["owner"], a["repo"], token, cache=self.etags,
-                                            routine=routine or not app_id)
+                    rels = self._releases(a, cache=self.etags, routine=routine or not app_id)
                     sent = True
                     usable = [r for r in rels if (a["prerelease"] or not r["prerelease"])
                               and assets.pick(r["assets"], a.get("pattern"), a["kind"])]
@@ -364,7 +398,7 @@ class Manager:
 
     # ------------------------------------------------------------------ installing
     def _release(self, a, tag=None):
-        rels = sources.releases(a["host"], a["owner"], a["repo"], self.token(), limit=30)
+        rels = self._releases(a, limit=30)
         pool = rels if tag else [r for r in rels if a["prerelease"] or not r["prerelease"]]
         for r in pool:
             if (not tag or r["tag"] == tag):
@@ -449,6 +483,8 @@ class Manager:
                 install._rm(path)
             else:                                         # appimage, binary, apk, file
                 target = install.expand(a["target"] or self.default_target(kind, a["name"], asset["name"]), self.home)
+                if kind == "apk":
+                    install.check_apk(path, target, self.home)
                 install.replace_file(path, target, executable=kind in ("appimage", "binary"))
                 a["target"] = target
             return self._installed(a, tag, verified)

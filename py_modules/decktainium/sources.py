@@ -1,9 +1,11 @@
-"""Release lookups: GitHub, and Forgejo/Gitea hosts (Codeberg, self-hosted) through their GitHub-like API.
+"""Release lookups: GitHub, and Forgejo/Gitea hosts (Codeberg, self-hosted) through their GitHub-like API, plus links:
+a release list in GitHub's JSON format hosted anywhere ("feed"), or a fixed download link that always serves the newest
+build ("file").
 
 Only public data is read. A GitHub token is optional (it raises the API limit from 60 to 5000 requests an hour); it is
 passed in by the caller from the settings folder and is never logged or returned.
 """
-import functools, json, os, re, ssl, time, urllib.error, urllib.parse, urllib.request
+import email.utils, functools, json, os, re, ssl, time, urllib.error, urllib.parse, urllib.request
 
 USER_AGENT = "Decktainium (Decky plugin; +https://github.com/Squeaks72/decktainium)"
 TIMEOUT = 20
@@ -196,3 +198,117 @@ def fetch_text(url, limit=1 << 20):
             return r.read(limit).decode("utf-8", "replace")
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise SourceError(f"Could not download {url.rsplit('/', 1)[-1]}: {getattr(e, 'reason', e)}") from None
+
+
+# ---------------------------------------------------------------------------------------------------------- links
+REPO_PAGES = {"releases", "tags", "tree", "blob", "commits", "issues", "wiki", "src", "-", "archive", "packages"}
+FILEISH = re.compile(r"\.(json|apk|appimage|zip|gz|xz|zst|bz2|tgz|flatpak|bin|deb|rpm|7z|exe)$", re.I)
+LINK_TYPES = ("file", "feed")
+
+
+def is_link(url):
+    """A download link or a release list, rather than a repository page ('github.com/o/r', 'o/r', '.../o/r/releases')."""
+    text = (url or "").strip()
+    if not text or re.fullmatch(r"[\w.-]+/[\w.-]+", text):
+        return False
+    u = urllib.parse.urlparse(text if "://" in text else "https://" + text)
+    parts = [p for p in u.path.split("/") if p]
+    if len(parts) >= 3:
+        return parts[2] not in REPO_PAGES
+    if parts and FILEISH.search(parts[-1]):
+        return True
+    return len(parts) < 2 and bool(u.query or parts)
+
+
+def _probe(url):
+    """Ask for one byte: enough for the headers (type, size, date) after redirects, without downloading the file.
+    (A HEAD request does not work everywhere: pre-signed storage links are only valid for GET.)"""
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Range": "bytes=0-0"})
+    try:
+        with urlopen(req, TIMEOUT) as r:
+            return r.geturl(), r.headers
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise SourceError("Nothing was found at that link") from None
+        raise SourceError(f"{e.code} {e.reason}") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise SourceError(f"Could not reach {urllib.parse.urlparse(url).hostname}: {getattr(e, 'reason', e)}") from None
+
+
+def _filename(url, final, headers):
+    names = []
+    for disp in (headers.get("Content-Disposition") or "",
+                 *urllib.parse.parse_qs(urllib.parse.urlparse(final).query).get("response-content-disposition", [])):
+        m = re.search(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)", disp, re.I)
+        if m:
+            names.append(urllib.parse.unquote(m.group(1)))
+    for u in (url, final):
+        base = urllib.parse.unquote(urllib.parse.urlparse(u).path.rsplit("/", 1)[-1])
+        if base:
+            names.append(base)
+    for n in names:
+        if "." in n:
+            return os.path.basename(n)
+    return os.path.basename(names[0]) if names else "download"
+
+
+def file_release(url):
+    """The one 'release' of a fixed download link. Its version is the version in the file name when there is one,
+    otherwise the date the server says the file last changed, otherwise its ETag."""
+    final, h = _probe(url)
+    name = _filename(url, final, h)
+    size = 0
+    m = re.search(r"/(\d+)$", h.get("Content-Range") or "")
+    if m:
+        size = int(m.group(1))
+    elif (h.get("Content-Length") or "").isdigit() and h.get("Content-Length") != "1":
+        size = int(h["Content-Length"])
+    stamp = 0.0
+    try:
+        stamp = email.utils.parsedate_to_datetime(h["Last-Modified"]).timestamp() if h.get("Last-Modified") else 0.0
+    except (TypeError, ValueError):
+        pass
+    v = re.search(r"(?<![\d.])v?(\d+(?:\.\d+){1,3})(?![\d])", name)
+    etag = re.sub(r'^W/|"', "", h.get("ETag") or "")
+    if v:
+        tag = "v" + v.group(1)
+    elif stamp:
+        tag = time.strftime("%Y.%m.%d-%H%M", time.gmtime(stamp))
+    elif etag:
+        tag = "build-" + re.sub(r"[^\w]", "", etag)[:10]
+    else:
+        raise SourceError("This link gives no way to tell one build from the next (no version, date or ETag)")
+    return {"tag": tag, "name": tag, "prerelease": False, "url": url, "notes": "",
+            "published": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp)) if stamp else "",
+            "assets": [{"name": name, "url": url, "size": size, "sha256": ""}]}
+
+
+def feed_releases(url, cache=None):
+    """A release list in GitHub's format (a list of releases, or {"releases": [...]}) hosted anywhere."""
+    data = _get(url, cache=cache)
+    if isinstance(data, dict):
+        data = data.get("releases") if isinstance(data.get("releases"), list) else [data]
+    if not isinstance(data, list):
+        raise SourceError("That link is not a list of releases")
+    rels = [_release(r) for r in data if isinstance(r, dict) and r.get("tag_name") and not r.get("draft")]
+    for r in rels:                    # hand-written lists do not always flag their betas
+        r["prerelease"] = r["prerelease"] or bool(re.search(r"(?<![a-z])(alpha|beta|rc|pre|dev)", r["tag"], re.I))
+    rels.sort(key=lambda r: r["published"], reverse=True)
+    return rels
+
+
+def link_releases(url, link_type, cache=None):
+    if link_type == "feed":
+        return feed_releases(url, cache)
+    return [file_release(url)]
+
+
+def detect_link(url):
+    """('feed' | 'file', releases) for a link the user pasted."""
+    text = url.strip() if "://" in url else "https://" + url.strip()
+    if urllib.parse.urlparse(text).path.lower().endswith(".json"):
+        return "feed", feed_releases(text), text
+    final, h = _probe(text)
+    if "json" in (h.get("Content-Type") or "").lower():
+        return "feed", feed_releases(text), text
+    return "file", [file_release(text)], text

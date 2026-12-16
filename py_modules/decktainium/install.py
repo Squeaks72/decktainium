@@ -99,6 +99,39 @@ def replace_file(new, target, executable):
     return previous if os.path.exists(previous) else None
 
 
+APK_INFO = ".local/share/Steam/steamapps/common/Lepton/liblepton/apk_extractor/bin/apk-info-extractor"
+
+
+def apk_info(path, home):
+    """(app id, version code) of an APK, read with Lepton's own tool; None when Lepton is not installed."""
+    tool = os.path.join(home, APK_INFO)
+    if not os.access(tool, os.X_OK):
+        return None
+    out = []
+    for flag in ("--print-app-id", "--print-app-version"):
+        try:
+            r = subprocess.run([tool, flag, path], capture_output=True, text=True, timeout=60, env=clean_env(home))
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        out.append(r.stdout.strip() if r.returncode == 0 else "")
+    return out[0], int(out[1]) if out[1].isdigit() else -1
+
+
+def check_apk(new, target, home):
+    """Refuse an APK that is not an Android app, is a different app than the one it replaces, or is older."""
+    info = apk_info(new, home)
+    if info is None:
+        return
+    app_id, code = info
+    if not app_id or code < 0:
+        raise InstallError("The download is not a valid Android app")
+    old = apk_info(target, home) if os.path.isfile(target) else None
+    if old and old[0] and old[0] != app_id:
+        raise InstallError(f"The download is {app_id}, but {os.path.basename(target)} is {old[0]}: nothing was replaced")
+    if old and old[1] > code:
+        raise InstallError(f"The download is older than the installed app (version {code} < {old[1]}): nothing was replaced")
+
+
 def rollback_file(target):
     previous = target + ".previous"
     if not os.path.exists(previous):

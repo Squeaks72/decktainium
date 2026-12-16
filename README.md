@@ -22,6 +22,16 @@ Armada OS (aarch64), and also works on x86_64 SteamOS-like systems.
 Decktainium picks the right file for your CPU automatically (arm64 over x86_64, never Windows/macOS builds, checksums or
 signatures). You can override the choice, and the pattern keeps matching in later releases.
 
+## Where projects can come from
+
+- **GitHub, Codeberg and other Forgejo/Gitea hosts**: paste the project link (`github.com/owner/project`).
+- **A release list** hosted anywhere, in GitHub's JSON format (for example `https://example.com/api/releases.json`).
+- **A download link that always serves the newest build** (for example a package registry's "latest" link). Each new
+  build counts as an update; its version is the one in the file name, or else the date the server gives for the file.
+
+Android apps (for Lepton) are checked before they replace the installed APK: the download must be the same app, and not
+an older version.
+
 ## GitHub rate limits
 
 Without a token GitHub allows 60 API requests an hour, with a token 5000. Decktainium:

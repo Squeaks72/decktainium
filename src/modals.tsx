@@ -310,6 +310,7 @@ export function UpdatesModal({ apps, closeModal, onDone }: { apps: App[]; closeM
 export function SettingsModal({ state, closeModal, onDone }: { state: State; closeModal?: () => void; onDone: () => void }) {
   const [hours, setHours] = useState(state.settings.checkHours);
   const [notify, setNotify] = useState(state.settings.notify);
+  const [notifyAuto, setNotifyAuto] = useState(state.settings.notifyAuto);
   const [token, setTok] = useState("");
   const [hasToken, setHasToken] = useState(state.hasToken);
   return (
@@ -324,8 +325,12 @@ export function SettingsModal({ state, closeModal, onDone }: { state: State; clo
         (state.github.apps > (state.hasToken ? 4000 : 50) ? " That is a lot for one hour: consider a token." : "")}>
         {budgetLine(state.github)}
       </Field>
-      <ToggleField label="Notify me about updates" checked={notify}
+      <ToggleField label="Notify me when an update is available" checked={notify}
+        description="Once for each new version, after the background check"
         onChange={(v) => { setNotify(v); setSettings({ notify: v }).then(onDone); }} />
+      <ToggleField label="Notify me when an app updated itself" checked={notifyAuto}
+        description="For apps set to update automatically"
+        onChange={(v) => { setNotifyAuto(v); setSettings({ notifyAuto: v }).then(onDone); }} />
       <TextField label="GitHub token (optional)" bIsPassword value={token} onChange={(e) => setTok(e.target.value)}
         description={hasToken ? "A token is saved. Without one GitHub allows 60 checks an hour, plenty for a few dozen apps."
           : "Only needed if you track many projects. A token with no scopes is enough; it stays on this device."} />

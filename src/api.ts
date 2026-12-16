@@ -50,7 +50,7 @@ export interface GitHubBudget {
 
 export interface State {
   apps: App[];
-  settings: { checkHours: number; notify: boolean };
+  settings: { checkHours: number; notify: boolean; notifyAuto: boolean };
   hasToken: boolean;
   lastCheck: number;
   kinds: Record<Kind, string>;

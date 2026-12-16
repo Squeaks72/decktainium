@@ -1,4 +1,5 @@
-import { ButtonItem, PanelSection, PanelSectionRow, showModal, staticClasses } from "@decky/ui";
+import { ButtonItem, Navigation, PanelSection, PanelSectionRow, QuickAccessTab, showModal, staticClasses } from "@decky/ui";
+import { toaster } from "@decky/api";
 import { addEventListener, definePlugin, removeEventListener } from "@decky/api";
 import { useCallback, useEffect, useState } from "react";
 import { FaBoxOpen } from "react-icons/fa";
@@ -28,7 +29,7 @@ function Content() {
 
   useEffect(() => {
     refresh();
-    const events = ["progress", "installed", "updates", "failed"].map((e) => [e, addEventListener(e, () => refresh())] as const);
+    const events = ["progress", "installed", "updates", "auto_updated", "failed"].map((e) => [e, addEventListener(e, () => refresh())] as const);
     return () => events.forEach(([e, l]) => removeEventListener(e, l));
   }, [refresh]);
 
@@ -109,12 +110,25 @@ function Content() {
 
 export default definePlugin(() => {
   // These live as long as the plugin, so notifications arrive while the menu is closed.
-  const onUpdates = addEventListener<[names: string[]]>("updates", (names) => {
-    if (names.length) toast("Updates available", names.join(", "));
+  // Steam toasts; tapping one opens Decky's menu, where the Decktainium panel shows the details
+  const notify = (title: string, body: string) => toaster.toast({
+    title, body, icon: <FaBoxOpen />, duration: 6000, playSound: true, showToast: true,
+    onClick: () => Navigation.OpenQuickAccessMenu(QuickAccessTab.Decky),
   });
-  const onInstalled = addEventListener<[id: string, name: string, tag: string]>("installed",
-    (_id, name, tag) => toast(name, `Updated to ${tag}`));
-  const onFailed = addEventListener<[id: string, error: string]>("failed", (id, error) => toast(id, error));
+  type Pending = { name: string; installed: string; latest: string };
+  type Done = { name: string; from: string; to: string };
+  const change = (from: string, to: string) => (from ? `${from} → ${to}` : to);
+
+  const onUpdates = addEventListener<[fresh: Pending[]]>("updates", (fresh) => {
+    if (fresh.length === 1) notify("Update available", `${fresh[0].name}: ${change(fresh[0].installed, fresh[0].latest)}`);
+    else if (fresh.length) notify(`${fresh.length} updates available`, fresh.map((a) => a.name).join(", "));
+  });
+  const onAuto = addEventListener<[done: Done[]]>("auto_updated", (done) => {
+    if (done.length === 1) notify("Updated automatically", `${done[0].name}: ${change(done[0].from, done[0].to)}`);
+    else if (done.length) notify(`${done.length} apps updated automatically`, done.map((a) => `${a.name} ${a.to}`).join(", "));
+  });
+  const onFailed = addEventListener<[name: string, error: string]>("failed",
+    (name, error) => notify(`${name}: update failed`, error));
   const onDecky = addEventListener<[id: string, req: DeckyRequest, auto: boolean]>("decky_install",
     (_id, req) => { deckyInstall(req); });
 
@@ -125,7 +139,7 @@ export default definePlugin(() => {
     icon: <FaBoxOpen />,
     onDismount() {
       removeEventListener("updates", onUpdates);
-      removeEventListener("installed", onInstalled);
+      removeEventListener("auto_updated", onAuto);
       removeEventListener("failed", onFailed);
       removeEventListener("decky_install", onDecky);
     },

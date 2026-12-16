@@ -12,7 +12,7 @@ from .install import InstallError
 
 SELF = {"host": "github.com", "owner": "Squeaks72", "repo": "decktainium", "name": "Decktainium", "kind": "decky",
         "deckyName": "Decktainium"}
-DEFAULT_SETTINGS = {"checkHours": 12, "notify": True}
+DEFAULT_SETTINGS = {"checkHours": 12, "notify": True, "notifyAuto": True}   # notify: update available; notifyAuto: auto-updated
 POLICIES = ("notify", "auto")
 RECHECK_S = 60          # a project checked this recently is not asked about again (repeated "Check now" presses)
 PACE_S = 0.4            # pause between GitHub requests in a bulk check, to stay clear of GitHub's abuse limits
@@ -141,8 +141,9 @@ class Manager:
         with self.lock:
             if "checkHours" in changes:
                 self.settings["checkHours"] = max(1, min(168, int(changes["checkHours"])))
-            if "notify" in changes:
-                self.settings["notify"] = bool(changes["notify"])
+            for key in ("notify", "notifyAuto"):
+                if key in changes:
+                    self.settings[key] = bool(changes[key])
             self._save("settings.json", self.settings)
         return self.settings
 
@@ -558,6 +559,18 @@ class Manager:
                 return f.read()[-20000:]
         except OSError:
             return ""
+
+    def announce(self):
+        """Updates not announced yet: each new version is announced once, not at every check while it waits."""
+        with self.lock:
+            fresh = []
+            for a in self.apps:
+                if self.view(a)["update"] and a.get("notified") != a["latest"]:
+                    a["notified"] = a["latest"]
+                    fresh.append({"id": a["id"], "name": a["name"], "installed": a.get("installed") or "", "latest": a["latest"]})
+            if fresh:
+                self.save()
+            return fresh
 
     def auto_candidates(self):
         """Apps set to update automatically that have an update waiting."""

@@ -174,6 +174,18 @@ class Core(unittest.TestCase):
             self.add(kind="appimage", asset="x", tag="v1", url="https://github.com/other/fork",
                      target="~/Applications/melonDS.AppImage")
 
+    def test_each_new_version_is_announced_once(self):
+        self.publish("v1", {"tool": b"1"})
+        a = self.add(kind="binary", asset="tool", tag="v1", adopt=True, adoptTag="v1")
+        self.publish("v2", {"tool": b"2"})
+        self.m.check()
+        self.assertEqual([x["latest"] for x in self.m.announce()], ["v2"])
+        self.assertEqual(self.m.announce(), [], "still waiting, but already announced")
+        self.publish("v3", {"tool": b"3"})
+        self.m.get(a["id"])["checked"] = 0
+        self.m.check()
+        self.assertEqual([(x["installed"], x["latest"]) for x in self.m.announce()], [("v1", "v3")])
+
     def test_self_is_tracked(self):
         self.m.ensure_self("0.1.0")
         me = self.m.state()["apps"][0]

@@ -31,6 +31,7 @@ class Plugin:
         self.m = Manager(decky.DECKY_PLUGIN_SETTINGS_DIR, decky.DECKY_PLUGIN_RUNTIME_DIR, decky.DECKY_PLUGIN_LOG_DIR,
                          decky.DECKY_USER_HOME, decky.DECKY_HOME, emit=emit)
         self.m.ensure_self(decky.DECKY_PLUGIN_VERSION)
+        self.after_lock = asyncio.Lock()
         self.worker = asyncio.create_task(self._background())
         decky.logger.info("Decktainium %s started, tracking %d projects", decky.DECKY_PLUGIN_VERSION, len(self.m.apps))
 
@@ -45,25 +46,40 @@ class Plugin:
         while True:
             try:
                 if self.m.due():
-                    result = await asyncio.to_thread(self.m.check, None, True)
-                    updates = result["updates"]
-                    await self._auto_update()
-                    pending = [a["name"] for a in self.m.state()["apps"] if a["update"]]
-                    if updates and self.m.settings.get("notify", True):
-                        await decky.emit("updates", pending)
+                    await asyncio.to_thread(self.m.check, None, True)
+                    await self._after_check(announce=True)
             except Exception:
                 decky.logger.exception("background check failed")
             await asyncio.sleep(TICK)
 
+    async def _after_check(self, announce):
+        """Install what is set to update automatically, then tell the user what happened and what is new.
+        A check started from the menu shows its own summary, so it only marks new versions as announced."""
+        async with self.after_lock:
+            done = await self._auto_update()
+            if done and self.m.settings.get("notifyAuto", True):
+                await decky.emit("auto_updated", done)
+            fresh = await asyncio.to_thread(self.m.announce)
+            if announce and fresh and self.m.settings.get("notify", True):
+                await decky.emit("updates", fresh)
+
     async def _auto_update(self):
+        done = []
         for app_id in self.m.auto_candidates():
+            if self.m.job_lock.locked():                  # the user is installing something: next time
+                break
+            a = self.m.get(app_id)
+            before = a.get("installed") or ""
             try:
                 result = await asyncio.to_thread(self.m.install, app_id, None, True)
-                if "decky" in result:                     # the UI has to hand plugins to Decky
+                if "decky" in result:                     # the UI hands plugins to Decky, which shows its own prompt
                     await decky.emit("decky_install", app_id, result["decky"], True)
+                elif result.get("done"):
+                    done.append({"id": app_id, "name": a["name"], "from": before, "to": result["tag"]})
             except Exception as e:
                 decky.logger.warning("auto-update of %s failed: %s", app_id, e)
-                await decky.emit("failed", app_id, str(e))
+                await decky.emit("failed", a["name"], str(e))
+        return done
 
     async def _call(self, fn, *args):
         try:
@@ -88,7 +104,10 @@ class Plugin:
         return await self._call(self.m.remove, app_id, uninstall)
 
     async def check(self, app_id: str = ""):
-        return await self._call(self.m.check, app_id or None)
+        r = await self._call(self.m.check, app_id or None)
+        if not r.get("failed"):
+            asyncio.create_task(self._after_check(announce=False))
+        return r
 
     async def install(self, app_id: str, tag: str = "", confirmed: bool = False):
         return await self._call(self.m.install, app_id, tag or None, confirmed)

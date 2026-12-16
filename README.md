@@ -22,6 +22,18 @@ Armada OS (aarch64), and also works on x86_64 SteamOS-like systems.
 Decktainium picks the right file for your CPU automatically (arm64 over x86_64, never Windows/macOS builds, checksums or
 signatures). You can override the choice, and the pattern keeps matching in later releases.
 
+## GitHub rate limits
+
+Without a token GitHub allows 60 API requests an hour, with a token 5000. Decktainium:
+
+- shows the remaining budget and its reset time in the panel and in Settings;
+- sends conditional requests (ETags), so an unchanged release list costs nothing with a token;
+- does not ask about a project again if it was checked in the last minute;
+- paces bulk checks, and stops them 6 requests before the limit so installs still work;
+- after GitHub refuses a request, sends nothing more until GitHub's reset time.
+
+Projects the Armada Store keeps up to date are refused, so the two never fight over the same file.
+
 ## Updates
 
 - **Checks:** Decktainium checks every 12 hours by default, and whenever you press *Check for updates*. It shows a notification when something is new.

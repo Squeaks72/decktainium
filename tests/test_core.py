@@ -1,5 +1,5 @@
 """End-to-end installs against a fake release API served from a temporary folder (no network)."""
-import hashlib, io, json, os, stat, tarfile, tempfile, threading, unittest, zipfile
+import hashlib, io, json, os, stat, tarfile, tempfile, threading, time, unittest, zipfile
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -58,7 +58,7 @@ class Core(unittest.TestCase):
         self.assertTrue(os.stat(target).st_mode & stat.S_IXUSR)
 
         self.publish("v1.1", {"Tool-1.1-aarch64.AppImage": b"two"})
-        self.assertEqual(self.m.check(), [a["id"]])
+        self.assertEqual(self.m.check()["updates"], [a["id"]])
         self.m.install(a["id"])
         self.assertEqual(open(target, "rb").read(), b"two")
         self.assertEqual(self.m.get(a["id"])["previous"], "v1.0")
@@ -111,9 +111,9 @@ class Core(unittest.TestCase):
         self.publish("v1.0", {"tool": b"1"})
         self.publish("v1.1-beta1", {"tool": b"2"}, prerelease=True)
         a = self.add(kind="binary", asset="tool", tag="v1.0", adopt=True, adoptTag="v1.0")
-        self.assertEqual(self.m.check(), [])
+        self.assertEqual(self.m.check()["updates"], [])
         self.m.change(a["id"], {"prerelease": True})
-        self.assertEqual(self.m.check(), [a["id"]])
+        self.assertEqual(self.m.check()["updates"], [a["id"]])
 
     def test_token_is_private_and_never_in_state(self):
         token = "ghp_" + "x" * 36  # secret-scan: allow (fake test token)
@@ -124,6 +124,55 @@ class Core(unittest.TestCase):
         self.assertTrue(self.m.state()["hasToken"])
         self.m.set_token("")
         self.assertFalse(os.path.exists(path))
+
+    def test_recent_results_are_reused_not_refetched(self):
+        self.publish("v1", {"tool": b"1"})
+        a = self.add(kind="binary", asset="tool", tag="v1")
+        self.assertEqual(self.m.check(a["id"])["checked"], 1)
+        r = self.m.check(a["id"])
+        self.assertEqual((r["checked"], r["reused"]), (0, 1))
+
+    def test_bulk_check_stops_cleanly_when_the_budget_is_low(self):
+        self.publish("v1", {"tool": b"1"})
+        first = self.add(kind="binary", asset="tool", tag="v1", url="https://github.com/me/one")
+        self.add(kind="binary", asset="tool", tag="v1", url="https://github.com/me/two")
+        calls = []
+
+        def releases(*args, **kw):
+            calls.append(args[2])
+            if kw.get("routine") and len(calls) > 1:
+                raise sources.RateLimited(time.time() + 600)
+            return self.rels
+        with mock.patch.object(sources, "releases", side_effect=releases):
+            r = self.m.check()
+        self.assertEqual(r["checked"], 1)
+        self.assertIn("GitHub", r["paused"])
+        self.assertEqual(self.m.state()["paused"], r["paused"])
+        self.assertEqual(self.m.get(first["id"])["error"], "", "a pause is not an error on the project")
+        self.assertEqual(self.m.last_check, 0, "an interrupted bulk check does not count as done")
+
+    def test_budget_keeps_a_reserve_for_installs(self):
+        b = sources.Budget()
+        b.learn({"X-RateLimit-Limit": "60", "X-RateLimit-Remaining": str(b.RESERVE), "X-RateLimit-Reset": str(time.time() + 900)})
+        with self.assertRaises(sources.RateLimited):
+            b.guard(routine=True)
+        b.guard(routine=False)                     # an install the user asked for may still use the reserve
+        b.refused({"Retry-After": "120"})
+        with self.assertRaises(sources.RateLimited):
+            b.guard(routine=False)
+
+    def test_projects_the_armada_store_manages_are_refused(self):
+        store = os.path.join(self.tmp, "decky", "plugins", "armada-store")
+        os.makedirs(store)
+        with open(os.path.join(store, "catalog.json"), "w") as f:
+            json.dump({"apps": [{"id": "melonds", "name": "melonDS", "install": {
+                "type": "appimage", "filename": "melonDS.AppImage",
+                "releases": "https://api.github.com/repos/virtudude/melonDS/releases/tags/drm-leasing"}}]}, f)
+        with self.assertRaisesRegex(ValueError, "Armada Store"):
+            self.m.inspect("https://github.com/virtudude/melonDS")
+        with self.assertRaisesRegex(ValueError, "Armada Store"):
+            self.add(kind="appimage", asset="x", tag="v1", url="https://github.com/other/fork",
+                     target="~/Applications/melonDS.AppImage")
 
     def test_self_is_tracked(self):
         self.m.ensure_self("0.1.0")

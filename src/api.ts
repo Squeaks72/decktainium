@@ -34,12 +34,31 @@ export interface App {
   url: string;
 }
 
+export interface GitHubBudget {
+  limit: number | null;       // requests per hour (60 without a token, 5000 with one)
+  remaining: number | null;
+  reset: number;              // epoch seconds when the budget refills (0: unknown)
+  pausedUntil: number;        // GitHub refused: nothing is sent until then
+  reserve: number;            // kept back for installs; routine checks stop here
+  apps: number;               // tracked projects hosted on GitHub
+  perDay: number;             // requests a day the background checks need
+}
+
 export interface State {
   apps: App[];
   settings: { checkHours: number; notify: boolean };
   hasToken: boolean;
   lastCheck: number;
   kinds: Record<Kind, string>;
+  paused: string;             // why the last check stopped early ("" if it did not)
+  github: GitHubBudget;
+}
+
+export interface CheckResult {
+  updates: string[];
+  checked: number;
+  reused: number;             // checked under a minute ago, so not asked again
+  paused: string;
 }
 
 export interface Candidate {
@@ -97,7 +116,7 @@ export const inspect = callable<[url: string, prerelease: boolean], Inspection |
 export const addApp = callable<[spec: Record<string, unknown>], App | Err>("add");
 export const changeApp = callable<[id: string, changes: Record<string, unknown>], App | Err>("change");
 export const removeApp = callable<[id: string, uninstall: boolean], string[] | Err>("remove");
-export const check = callable<[id: string], string[] | Err>("check");
+export const check = callable<[id: string], CheckResult | Err>("check");
 export const installApp = callable<[id: string, tag: string, confirmed: boolean], InstallResult | Err>("install");
 export const rollback = callable<[id: string], App | Err>("rollback");
 export const cancel = callable<[], boolean>("cancel");

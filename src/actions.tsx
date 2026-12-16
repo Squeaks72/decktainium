@@ -70,6 +70,14 @@ export function when(seconds: number): string {
   return `${day} ${time} (${ago(seconds)})`;
 }
 
+/** "GitHub: 52 of 60 requests left this hour · resets 11:42" */
+export function budgetLine(g: { limit: number | null; remaining: number | null; reset: number; pausedUntil: number }): string {
+  const at = (t: number) => new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (g.pausedUntil) return `GitHub checks paused until ${at(g.pausedUntil)} (hourly limit)`;
+  if (g.limit == null || g.remaining == null) return "GitHub: no requests made yet this hour";
+  return `GitHub: ${g.remaining} of ${g.limit} requests left this hour${g.reset ? ` · resets ${at(g.reset)}` : ""}`;
+}
+
 /** One-line summary of a check, for a toast. */
 export function checkSummary(a: { name: string; error: string; update: boolean; latest: string; installed: string }): string {
   if (a.error) return a.error;

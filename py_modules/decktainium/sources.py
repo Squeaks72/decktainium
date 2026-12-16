@@ -3,7 +3,7 @@
 Only public data is read. A GitHub token is optional (it raises the API limit from 60 to 5000 requests an hour); it is
 passed in by the caller from the settings folder and is never logged or returned.
 """
-import functools, json, os, re, ssl, urllib.error, urllib.parse, urllib.request
+import functools, json, os, re, ssl, time, urllib.error, urllib.parse, urllib.request
 
 USER_AGENT = "Decktainium (Decky plugin; +https://github.com/Squeaks72/decktainium)"
 TIMEOUT = 20
@@ -58,19 +58,95 @@ def repo_url(host, owner, repo):
     return f"https://{host}/{owner}/{repo}"
 
 
-def _get(url, token=None, accept="application/json"):
+class RateLimited(SourceError):
+    """GitHub's budget is (nearly) used up: nothing more is sent until `until` (epoch seconds)."""
+    def __init__(self, until):
+        self.until = until
+        t = time.strftime("%H:%M", time.localtime(until))
+        super().__init__(f"Paused to stay within GitHub's hourly limit, until {t}. A token in Settings raises the limit")
+
+
+class Budget:
+    """GitHub's request budget, learned from the X-RateLimit-* headers of every answer.
+
+    RESERVE requests are kept back for installs, so routine checks stop before the limit is reached instead of running
+    into it. After a refusal (403/429) nothing is sent until GitHub's reset time.
+    """
+    RESERVE = 6
+
+    def __init__(self):
+        self.limit = self.remaining = None
+        self.reset = 0.0
+        self.paused_until = 0.0
+
+    def learn(self, headers):
+        try:
+            if headers.get("X-RateLimit-Limit"):
+                self.limit = int(headers["X-RateLimit-Limit"])
+                self.remaining = int(headers["X-RateLimit-Remaining"])
+                self.reset = float(headers["X-RateLimit-Reset"])
+        except (TypeError, ValueError):
+            pass
+
+    def refused(self, headers):
+        self.learn(headers)
+        retry = headers.get("Retry-After")
+        until = time.time() + int(retry) if retry and retry.isdigit() else self.reset or time.time() + 3600
+        self.paused_until = max(self.paused_until, until, time.time() + 60)
+
+    def guard(self, routine):
+        """Raise RateLimited instead of sending a request that would hit (or, for routine checks, approach) the limit."""
+        now = time.time()
+        if now < self.paused_until:
+            raise RateLimited(self.paused_until)
+        if self.remaining is not None and now < self.reset:
+            floor = self.RESERVE if routine else 0
+            if self.remaining <= floor:
+                raise RateLimited(self.reset)
+
+    def view(self):
+        now = time.time()
+        fresh = self.remaining is not None and now < self.reset
+        return {"limit": self.limit, "remaining": self.remaining if fresh else self.limit,
+                "reset": self.reset if fresh else 0, "pausedUntil": self.paused_until if now < self.paused_until else 0,
+                "reserve": self.RESERVE}
+
+
+GITHUB = Budget()
+
+
+def _get(url, token=None, accept="application/json", cache=None, routine=False):
+    """GET JSON. `cache` (a dict) enables conditional requests: an unchanged answer (304) reuses the stored copy, and
+    with a token GitHub does not count it against the limit."""
+    github = urllib.parse.urlparse(url).hostname == "api.github.com"
+    if github:
+        GITHUB.guard(routine)
     headers = {"User-Agent": USER_AGENT, "Accept": accept}
-    if token:
+    if token and github:
         headers["Authorization"] = f"Bearer {token}"
+    cached = cache.get(url) if cache is not None else None
+    if cached and cached.get("etag"):
+        headers["If-None-Match"] = cached["etag"]
     req = urllib.request.Request(url, headers=headers)
     try:
         with urlopen(req, TIMEOUT) as r:
-            return json.load(r)
+            if github:
+                GITHUB.learn(r.headers)
+            data = json.load(r)
+            if cache is not None and r.headers.get("ETag"):
+                cache[url] = {"etag": r.headers["ETag"], "data": data}
+            return data
     except urllib.error.HTTPError as e:
+        if github:
+            GITHUB.learn(e.headers)
+        if e.code == 304 and cached:
+            return cached["data"]
         if e.code == 404:
             raise SourceError("Repository or releases not found (is it public?)") from None
-        if e.code in (403, 429) and e.headers.get("X-RateLimit-Remaining") == "0":
-            raise SourceError("GitHub's hourly request limit is used up; try later or add a token in Settings") from None
+        if github and (e.code == 429 or (e.code == 403 and (e.headers.get("X-RateLimit-Remaining") == "0"
+                                                             or e.headers.get("Retry-After")))):
+            GITHUB.refused(e.headers)
+            raise RateLimited(GITHUB.paused_until) from None
         raise SourceError(f"{e.code} {e.reason}") from None
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise SourceError(f"Could not reach {urllib.parse.urlparse(url).hostname}: {getattr(e, 'reason', e)}") from None
@@ -100,13 +176,13 @@ def _release(r):
     }
 
 
-def releases(host, owner, repo, token=None, limit=15):
-    """Newest first, drafts left out."""
+def releases(host, owner, repo, token=None, limit=15, cache=None, routine=False):
+    """Newest first, drafts left out. `routine` marks background/bulk checks, which stop earlier (see Budget)."""
     if host == "github.com":
         url = f"https://api.github.com/repos/{owner}/{repo}/releases?per_page={limit}"
-        data = _get(url, token, "application/vnd.github+json")
+        data = _get(url, token, "application/vnd.github+json", cache, routine)
     else:                                              # Forgejo / Gitea
-        data = _get(f"https://{host}/api/v1/repos/{owner}/{repo}/releases?limit={limit}")
+        data = _get(f"https://{host}/api/v1/repos/{owner}/{repo}/releases?limit={limit}", cache=cache)
     if not isinstance(data, list):
         raise SourceError("Unexpected answer from the release API")
     return [_release(r) for r in data if not r.get("draft")]

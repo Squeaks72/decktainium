@@ -45,7 +45,8 @@ class Plugin:
         while True:
             try:
                 if self.m.due():
-                    updates = await asyncio.to_thread(self.m.check)
+                    result = await asyncio.to_thread(self.m.check, None, True)
+                    updates = result["updates"]
                     await self._auto_update()
                     pending = [a["name"] for a in self.m.state()["apps"] if a["update"]]
                     if updates and self.m.settings.get("notify", True):

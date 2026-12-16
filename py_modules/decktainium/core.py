@@ -14,6 +14,8 @@ SELF = {"host": "github.com", "owner": "Squeaks72", "repo": "decktainium", "name
         "deckyName": "Decktainium"}
 DEFAULT_SETTINGS = {"checkHours": 12, "notify": True}
 POLICIES = ("notify", "auto")
+RECHECK_S = 60          # a project checked this recently is not asked about again (repeated "Check now" presses)
+PACE_S = 0.4            # pause between GitHub requests in a bulk check, to stay clear of GitHub's abuse limits
 
 
 def slug(owner, repo):
@@ -34,6 +36,8 @@ class Manager:
         for d in (settings_dir, runtime_dir, log_dir):
             os.makedirs(d, exist_ok=True)
         self.apps = self._load("apps.json", [])
+        self.etags = self._load_runtime("etags.json")     # url -> {etag, data}: conditional requests
+        self.paused = ""                                  # why the last check stopped early, for the UI
         self.settings = dict(DEFAULT_SETTINGS, **self._load("settings.json", {}))
         self.last_check = 0.0
 
@@ -58,6 +62,57 @@ class Manager:
     def save(self):
         with self.lock:
             self._save("apps.json", self.apps)
+
+    def _load_runtime(self, name):
+        try:
+            with open(os.path.join(self.runtime_dir, name)) as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_etags(self):
+        known = {self._api_url(a) for a in self.apps}
+        self.etags = {u: v for u, v in self.etags.items() if u in known}    # forget removed projects
+        tmp = os.path.join(self.runtime_dir, "etags.json.tmp")
+        with open(tmp, "w") as f:
+            json.dump(self.etags, f)
+        os.replace(tmp, os.path.join(self.runtime_dir, "etags.json"))
+
+    @staticmethod
+    def _api_url(a, limit=15):
+        if a["host"] == "github.com":
+            return f"https://api.github.com/repos/{a['owner']}/{a['repo']}/releases?per_page={limit}"
+        return f"https://{a['host']}/api/v1/repos/{a['owner']}/{a['repo']}/releases?limit={limit}"
+
+    # ------------------------------------------------------------------ Armada Store
+    def store_managed(self):
+        """Projects and files the Armada Store keeps up to date itself: Decktainium never takes those over."""
+        try:
+            with open(os.path.join(self.decky_home, "plugins", "armada-store", "catalog.json")) as f:
+                apps = json.load(f).get("apps") or []
+        except (OSError, ValueError, AttributeError):
+            return {}
+        managed = {}
+        for app in apps:
+            inst = app.get("install") or {}
+            url = inst.get("releases") or ""
+            m = re.search(r"api\.github\.com/repos/([^/]+)/([^/?]+)", url)
+            if m:
+                managed[("github.com", m.group(1).lower(), m.group(2).lower())] = app.get("name") or app.get("id")
+            m = re.search(r"gitlab\.com/api/v4/projects/([^/]+)%2F([^/?]+)", url)
+            if m:
+                managed[("gitlab.com", m.group(1).lower(), m.group(2).lower())] = app.get("name") or app.get("id")
+            if inst.get("filename"):
+                managed[("file", os.path.join(self.home, "Applications", inst["filename"]))] = app.get("name") or app.get("id")
+        return managed
+
+    def managed_by_store(self, host, owner, repo, target=""):
+        managed = self.store_managed()
+        name = managed.get((host, owner.lower(), repo.lower()))
+        if not name and target:
+            name = managed.get(("file", os.path.normpath(target)))
+        return name or ""
 
     def token(self):
         try:
@@ -109,8 +164,11 @@ class Manager:
     def state(self):
         with self.lock:
             self.sync_decky()
+            github_apps = sum(1 for a in self.apps if a["host"] == "github.com")
             return {"apps": [self.view(a) for a in self.apps], "settings": self.settings, "hasToken": bool(self.token()),
-                    "lastCheck": self.last_check, "kinds": assets.KIND_LABELS}
+                    "lastCheck": self.last_check, "kinds": assets.KIND_LABELS, "paused": self.paused,
+                    "github": dict(sources.GITHUB.view(), apps=github_apps,
+                                   perDay=round(github_apps * 24 / self.settings["checkHours"]))}
 
     def sync_decky(self):
         """Decky plugins can be updated by Decky itself: read the version that is really installed."""
@@ -131,6 +189,9 @@ class Manager:
     # ------------------------------------------------------------------ looking up a project
     def inspect(self, url, prerelease=False):
         host, owner, repo = sources.parse_repo(url)
+        managed = self.managed_by_store(host, owner, repo)
+        if managed:
+            raise ValueError(f"The Armada Store already keeps {managed} up to date, so Decktainium leaves it to the store")
         rels = sources.releases(host, owner, repo, self.token())
         if not rels:
             raise sources.SourceError("This project has no releases to install from")
@@ -167,6 +228,11 @@ class Manager:
             app_id = slug(owner, repo)
             if any(a["id"] == app_id for a in self.apps):
                 raise ValueError("This project is already tracked")
+            target = spec.get("target") or ""
+            managed = self.managed_by_store(host, owner, repo,
+                                            install.expand(target, self.home) if target.startswith(("/", "~")) else "")
+            if managed:
+                raise ValueError(f"The Armada Store already keeps {managed} up to date, so Decktainium leaves it to the store")
             tag = spec.get("tag") or ""
             a = {
                 "id": app_id, "host": host, "owner": owner, "repo": repo,
@@ -215,10 +281,14 @@ class Manager:
                     raise ValueError("Unknown kind")
                 if k == "target" and v and a["kind"] not in ("archive", "decky", "flatpak"):
                     v = install.expand(v, self.home)
+                    if self.managed_by_store("", "", "", v):
+                        raise ValueError("That file belongs to an app the Armada Store keeps up to date")
                 if k == "pattern" and v:
                     re.compile(v)
                 if k == "installed":
                     a["installedBy"] = "adopt"
+                if k in ("prerelease", "pattern", "kind"):
+                    a["checked"] = 0                 # the next check must look again, not reuse the last answer
                 a[k] = v
             self.save()
             return self.view(a)
@@ -238,35 +308,58 @@ class Manager:
             return removed
 
     # ------------------------------------------------------------------ checking
-    def check(self, app_id=None):
-        """Look up the newest release of one app or all; returns the apps that have an update."""
+    def check(self, app_id=None, routine=False):
+        """Look up the newest release of one app or all.
+
+        Returns {"updates": [ids], "checked": n, "reused": n, "paused": message or ""}. A project checked within the
+        last minute is not asked about again; a bulk check is paced, and stops cleanly when GitHub's budget runs low
+        (the projects not reached keep their previous result).
+        """
         token = self.token()
         with self.lock:
             todo = [self.get(app_id)] if app_id else list(self.apps)
-        updates = []
+        updates, checked, reused, paused, sent = [], 0, 0, "", False
         for a in todo:
-            try:
-                rels = sources.releases(a["host"], a["owner"], a["repo"], token)
-                usable = [r for r in rels if (a["prerelease"] or not r["prerelease"])
-                          and assets.pick(r["assets"], a.get("pattern"), a["kind"])]
-                with self.lock:
-                    a["tags"] = [r["tag"] for r in rels][:30]
-                    a["error"] = "" if usable else "No release has a matching download"
-                    if usable:
-                        a["latest"], a["notes"] = usable[0]["tag"], usable[0]["notes"][:8000]
-                        a["releaseUrl"] = usable[0]["url"]
-                    a["checked"] = self.now()
-            except sources.SourceError as e:
-                with self.lock:
-                    a["error"], a["checked"] = str(e), self.now()
+            if self.now() - a.get("checked", 0) < RECHECK_S and not a.get("error"):
+                reused += 1
+            elif paused and a["host"] == "github.com":
+                pass                                              # budget exhausted: leave the old result
+            else:
+                if sent and a["host"] == "github.com":
+                    time.sleep(PACE_S)
+                try:
+                    rels = sources.releases(a["host"], a["owner"], a["repo"], token, cache=self.etags,
+                                            routine=routine or not app_id)
+                    sent = True
+                    usable = [r for r in rels if (a["prerelease"] or not r["prerelease"])
+                              and assets.pick(r["assets"], a.get("pattern"), a["kind"])]
+                    with self.lock:
+                        a["tags"] = [r["tag"] for r in rels][:30]
+                        a["error"] = "" if usable else "No release has a matching download"
+                        if usable:
+                            a["latest"], a["notes"] = usable[0]["tag"], usable[0]["notes"][:8000]
+                            a["releaseUrl"] = usable[0]["url"]
+                        a["checked"] = self.now()
+                    checked += 1
+                except sources.RateLimited as e:
+                    paused = str(e)
+                except sources.SourceError as e:
+                    with self.lock:
+                        a["error"], a["checked"] = str(e), self.now()
+                    checked += 1
             if self.view(a)["update"]:
                 updates.append(a["id"])
         with self.lock:
-            self.last_check = self.now()
+            self.paused = paused
+            if not app_id and not paused:
+                self.last_check = self.now()
             self.save()
-        return updates
+            self._save_etags()
+        return {"updates": updates, "checked": checked, "reused": reused, "paused": paused}
 
     def due(self):
+        if sources.GITHUB.view()["pausedUntil"]:
+            return False
         return self.now() - self.last_check >= self.settings["checkHours"] * 3600
 
     # ------------------------------------------------------------------ installing

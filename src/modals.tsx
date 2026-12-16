@@ -3,7 +3,7 @@ import { ConfirmModal, DialogBody, DialogButton, DialogHeader, DropdownItem, Fie
 import { useState } from "react";
 import { addApp, App, changeApp, check, getState, Inspection, inspect, isErr, Kind, readLog, removeApp, rollback,
   setSettings, setToken, State } from "./api";
-import { checkSummary, runInstall, toast, when } from "./actions";
+import { budgetLine, checkSummary, runInstall, toast, when } from "./actions";
 
 const KIND_OPTIONS: { data: Kind; label: string }[] = [
   { data: "appimage", label: "AppImage" },
@@ -170,7 +170,10 @@ export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: (
     const fresh = await reload();
     setChecking(false);
     onDone();
-    toast(a.name, isErr(r) ? r.error : fresh ? checkSummary(fresh) : "Checked");
+    if (isErr(r)) toast(a.name, r.error);
+    else if (r.paused) toast(a.name, r.paused);
+    else if (r.reused) toast(a.name, `Checked under a minute ago: ${fresh ? checkSummary(fresh) : "no change"}`);
+    else toast(a.name, fresh ? checkSummary(fresh) : "Checked");
   };
   const install = (tag: string) => act(async () => {
     closeModal?.();
@@ -265,6 +268,12 @@ export function SettingsModal({ state, closeModal, onDone }: { state: State; clo
       <DialogBody>
       <SliderField label="Check for updates every" value={hours} min={1} max={48} step={1} showValue
         valueSuffix=" h" onChange={(v) => { setHours(v); setSettings({ checkHours: v }).then(onDone); }} />
+      <Field focusable label="GitHub budget" description={
+        `${state.github.apps} tracked project${state.github.apps === 1 ? "" : "s"} on GitHub · about ${Math.round(state.github.apps * 24 / hours)} requests a day for checks. ` +
+        `Checks stop ${state.github.reserve} requests early so installs still work, and wait for the hourly reset if needed.` +
+        (state.github.apps > (state.hasToken ? 4000 : 50) ? " That is a lot for one hour: consider a token." : "")}>
+        {budgetLine(state.github)}
+      </Field>
       <ToggleField label="Notify me about updates" checked={notify}
         onChange={(v) => { setNotify(v); setSettings({ notify: v }).then(onDone); }} />
       <TextField label="GitHub token (optional)" bIsPassword value={token} onChange={(e) => setTok(e.target.value)}

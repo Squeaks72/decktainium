@@ -3,7 +3,7 @@ import { addEventListener, definePlugin, removeEventListener } from "@decky/api"
 import { useCallback, useEffect, useState } from "react";
 import { FaBoxOpen } from "react-icons/fa";
 import { App, cancel, check, deckyInstall, DeckyRequest, getState, isErr, State } from "./api";
-import { runInstall, toast, when } from "./actions";
+import { budgetLine, runInstall, toast, when } from "./actions";
 import { AddModal, AppModal, SettingsModal } from "./modals";
 
 function describe(a: App): string {
@@ -37,9 +37,14 @@ function Content() {
     const r = await check("");
     setChecking(false);
     await refresh();
-    const n = isErr(r) ? 0 : r.length;
-    toast("Decktainium", isErr(r) ? r.error : n ? `${n} update${n > 1 ? "s" : ""} available`
-      : `Everything is up to date (${state?.apps.length ?? 0} projects checked)`);
+    if (isErr(r)) {
+      toast("Decktainium", r.error);
+      return;
+    }
+    const n = r.updates.length;
+    const what = n ? `${n} update${n > 1 ? "s" : ""} available` : "Everything is up to date";
+    const reused = r.reused ? ` · ${r.reused} checked a moment ago` : "";
+    toast("Decktainium", r.paused ? `${what} so far. ${r.paused}` : `${what} (${r.checked} checked${reused})`);
   };
 
   const apps = state?.apps ?? [];
@@ -61,6 +66,13 @@ function Content() {
             <ButtonItem layout="below" disabled={busy} onClick={async () => {
               for (const a of updates) await runInstall(a, a.latest, refresh);
             }}>Update all</ButtonItem>
+          </PanelSectionRow>
+        )}
+        {state && (
+          <PanelSectionRow>
+            <div style={{ fontSize: "12px", opacity: 0.75, color: state.github.pausedUntil || state.paused ? "#ffbb55" : undefined }}>
+              {state.paused || budgetLine(state.github)}
+            </div>
           </PanelSectionRow>
         )}
         {busy && (

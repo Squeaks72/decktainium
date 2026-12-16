@@ -194,5 +194,18 @@ class Core(unittest.TestCase):
         self.assertEqual(len(self.m.apps), 1)
 
 
+    def test_says_why_nothing_can_be_installed(self):
+        self.publish("v1.0", {"Tool-1.0-aarch64.AppImage": b"one"})
+        a = self.add(kind="appimage", asset="Tool-1.0-aarch64.AppImage", tag="v1.0", name="Tool")
+        cases = [([], "No releases published yet"),
+                 ([dict(self.rels[0], prerelease=True)], "Only pre-releases are published: turn on Include pre-releases"),
+                 ([dict(self.rels[0], assets=[])], "No release has a matching download")]
+        for rels, why in cases:
+            self.rels[:] = rels
+            self.m.get(a["id"])["checked"] = 0
+            self.m.check(a["id"])
+            self.assertEqual(self.m.get(a["id"])["error"], why)
+
+
 if __name__ == "__main__":
     unittest.main()

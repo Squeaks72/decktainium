@@ -167,6 +167,15 @@ class Manager:
                     steam=bool(a.get("steam")), steamAppId=a.get("steamAppId") or 0, steamOwned=bool(a.get("steamOwned")),
                     steamBlocked=shortcuts.supported(a))
 
+    @staticmethod
+    def _why_none(a, rels):
+        """Why no release can be installed, in the words that tell the user what to do."""
+        if not rels:
+            return "No releases published yet"
+        if not a["prerelease"] and all(r["prerelease"] for r in rels):
+            return "Only pre-releases are published: turn on Include pre-releases"
+        return "No release has a matching download"
+
     def _releases(self, a, limit=15, cache=None, routine=False):
         if a["host"] == "link":
             return sources.link_releases(a["link"], a.get("linkType") or "file", cache)
@@ -373,7 +382,7 @@ class Manager:
                               and assets.pick(r["assets"], a.get("pattern"), a["kind"])]
                     with self.lock:
                         a["tags"] = [r["tag"] for r in rels][:30]
-                        a["error"] = "" if usable else "No release has a matching download"
+                        a["error"] = "" if usable else self._why_none(a, rels)
                         if usable:
                             a["latest"], a["notes"] = usable[0]["tag"], usable[0]["notes"][:8000]
                             a["releaseUrl"] = usable[0]["url"]

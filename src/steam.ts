@@ -1,6 +1,6 @@
 // The Steam library entry of a project: made, reused, repointed and removed through Steam's own API,
 // the way the Armada Store does it (the file runs through armada-game-launch; Android apps through Lepton).
-import { App, changeApp, getState, isErr, setShortcut, shortcutPlan } from "./api";
+import { App, changeApp, getState, isErr, setShortcut, ShortcutPlan, shortcutPlan } from "./api";
 
 declare const appStore: { GetAppOverviewByAppID(appid: number): unknown } | undefined;
 const steam = () => (window as any).SteamClient?.Apps;
@@ -16,9 +16,29 @@ function inSteam(appid: number): boolean {
   }
 }
 
+// Steam keeps launch options per app; shortcuts have their own setter on most clients, the general one on others
+function setLaunchOptions(client: any, appid: number, options: string) {
+  if (client.SetShortcutLaunchOptions) client.SetShortcutLaunchOptions(appid, options);
+  else client.SetAppLaunchOptions?.(appid, options);
+}
+
+function applyChanges(client: any, appid: number, c: ShortcutPlan["changes"]): string {
+  if (c.name !== undefined) client.SetShortcutName?.(appid, c.name);
+  if (c.exe !== undefined) client.SetShortcutExe?.(appid, quoted(c.exe));
+  if (c.startDir !== undefined) client.SetShortcutStartDir?.(appid, quoted(c.startDir));
+  if (c.launchOptions !== undefined) setLaunchOptions(client, appid, c.launchOptions);
+  return c.exe !== undefined || c.launchOptions !== undefined ? "Steam entry now opens the new install"
+    : "Steam entry renamed";
+}
+
 /** Bring the project's entry in line with its setting. Returns what changed, for a toast ("" if nothing did). */
 export async function syncShortcut(a: App): Promise<string> {
   if (!a.steam || busy.has(a.id)) return "";
+  if (a.steamBlocked) {                          // it became a kind Steam cannot start (e.g. a Decky plugin)
+    await dropShortcut(a);
+    await changeApp(a.id, { steam: false });
+    return a.steamOwned ? "Removed from your Steam library: Steam cannot start this kind of download" : "";
+  }
   busy.add(a.id);
   try {
     const plan = await shortcutPlan(a.id);
@@ -28,12 +48,11 @@ export async function syncShortcut(a: App): Promise<string> {
     const client = steam();
     if (!client?.AddShortcut) return "Steam's shortcut controls are not available";
     if (a.steamAppId && (plan.present || inSteam(a.steamAppId))) {
-      if (plan.stale) {                          // the install path changed: point our entry at the new one
-        client.SetShortcutExe?.(a.steamAppId, quoted(s.exe));
-        client.SetShortcutStartDir?.(a.steamAppId, quoted(s.startDir));
-        return "Steam entry now opens the new install location";
-      }
-      return "";
+      // an update moved or renamed what it launches, or the project was renamed: our own entry follows
+      if (!a.steamOwned || !Object.keys(plan.changes ?? {}).length) return "";
+      const msg = applyChanges(client, a.steamAppId, plan.changes);
+      await setShortcut(a.id, a.steamAppId, true, s);
+      return msg;
     }
     if (a.steamAppId) {                          // removed in Steam: the user's choice, so stop keeping one
       await setShortcut(a.id, 0, false);
@@ -46,10 +65,10 @@ export async function syncShortcut(a: App): Promise<string> {
     }
     const appid = Number(await client.AddShortcut(s.name, s.exe, s.startDir, s.launchOptions));
     if (!appid) return "Steam did not create the entry";
-    await setShortcut(a.id, appid, true);        // recorded first: a failure below must not lead to a second entry
+    await setShortcut(a.id, appid, true, s);     // recorded first: a failure below must not lead to a second entry
     try {
       client.SetShortcutName?.(appid, s.name);   // new entries come up named after the file
-      if (s.launchOptions) client.SetShortcutLaunchOptions?.(appid, s.launchOptions);
+      if (s.launchOptions) setLaunchOptions(client, appid, s.launchOptions);   // AddShortcut drops them
       if (s.compatTool) await client.SpecifyCompatTool?.(appid, s.compatTool);
     } catch {
       /* the entry exists; Steam keeps whatever it already set */

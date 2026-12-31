@@ -57,14 +57,26 @@ Projects the Armada Store keeps up to date are refused, so the two never fight o
 
 ## Steam library entries
 
-Tick **Add to my Steam library** in a project's settings and Decktainium keeps an entry for it in your Steam
-library: AppImages, programs, Flatpak bundles and Android apps (through Lepton). The entry is added once the app
-is installed, survives updates, and follows the app if you change where it installs.
+Turn on **Add to my Steam library** for a project, either when you add it or later in its settings. Decktainium then
+keeps an entry for it in your Steam library. This works for AppImages, programs, Flatpak bundles and Android apps
+(through Lepton). Decky plugins, install-script archives and plain downloads have nothing Steam can start, so they
+don't get the option. The setting is off by default.
 
-- An entry you already made for the same app is reused, never duplicated. Unticking leaves your entry alone.
-- Unticking removes an entry Decktainium made. So does removing the project together with its file.
-- If you delete the entry in Steam, Decktainium takes that as your choice and unticks the box.
-- On ArmadaOS entries launch through `armada-game-launch`, like the Armada Store's, so per-game settings apply.
+- **When it is added:** once the app is installed, or straight away if you adopt an app that is already installed.
+  Decktainium uses Steam's own API, so Steam can keep running.
+- **Kept right:** after every update, including automatic ones in the background, the entry still opens the app. If
+  the install path changes, the Flatpak's app id changes or you rename the project, the entry follows. A name or
+  launch option you change in Steam stays as you set it.
+- **No duplicates:** Decktainium remembers the entry it made. If you already have an entry for the same file, it
+  reuses that one.
+- **Removed:** turning the option off or removing the project deletes the entry Decktainium made. Your own entries
+  are never deleted, only forgotten. If you delete the entry in Steam, Decktainium takes that as your choice and
+  turns the option off.
+- **Launching:** Flatpak entries run `flatpak run <app id>`. When you adopt a Flatpak, Decktainium finds its app id
+  among the installed apps. On ArmadaOS entries launch through `armada-game-launch`, like the Armada Store's, so
+  per-game settings apply.
+- **No artwork:** Decktainium doesn't set any, because SteamGridDB needs an API key. Steam shows its default
+  tiles, and you can set artwork yourself in Steam.
 
 ## Privacy and security
 

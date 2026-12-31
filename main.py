@@ -118,8 +118,8 @@ class Plugin:
     async def shortcut_plan(self, app_id: str):
         return await self._call(self.m.shortcut_plan, app_id)
 
-    async def set_shortcut(self, app_id: str, appid: int = 0, owned: bool = False):
-        return await self._call(self.m.set_shortcut, app_id, appid, owned)
+    async def set_shortcut(self, app_id: str, appid: int = 0, owned: bool = False, applied: dict = None):
+        return await self._call(self.m.set_shortcut, app_id, appid, owned, applied)
 
     async def rollback(self, app_id: str):
         return await self._call(self.m.rollback, app_id)

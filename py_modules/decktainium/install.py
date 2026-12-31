@@ -143,10 +143,11 @@ def rollback_file(target):
         os.replace(swap, previous)
 
 
-def flatpak_apps(home):
-    """{app id: active commit} of the user's flatpak apps, to tell which one a bundle installed."""
+def flatpak_apps(home, scope="--user"):
+    """{app id: active commit} of the user's flatpak apps (scope "" adds the system's), to tell which one a bundle
+    installed."""
     try:
-        r = subprocess.run(["flatpak", "list", "--app", "--user", "--columns=application,active"], env=clean_env(home),
+        r = subprocess.run(["flatpak", "list", "--app", *filter(None, [scope]), "--columns=application,active"], env=clean_env(home),
                            capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
         return {}

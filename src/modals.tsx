@@ -36,6 +36,7 @@ export function AddModal({ closeModal, onDone }: { closeModal?: () => void; onDo
   const [command, setCommand] = useState("");
   const [auto, setAuto] = useState(false);
   const [adopt, setAdopt] = useState(false);
+  const [steam, setSteam] = useState(false);
 
   const lookUp = async () => {
     setBusy(true);
@@ -66,7 +67,7 @@ export function AddModal({ closeModal, onDone }: { closeModal?: () => void; onDo
     if (!info || !release) return;
     setBusy(true);
     const r = await addApp({ url: info.url, link: info.link, linkType: info.linkType, name, kind, asset, tag: release.tag, target, command,
-      policy: auto ? "auto" : "notify", prerelease: pre, adopt, adoptTag: release.tag });
+      policy: auto ? "auto" : "notify", prerelease: pre, adopt, adoptTag: release.tag, steam: steam && steamOk });
     setBusy(false);
     if (isErr(r)) {
       setError(r.error);
@@ -76,11 +77,17 @@ export function AddModal({ closeModal, onDone }: { closeModal?: () => void; onDo
     await check(r.id);                       // fill in "Latest" straight away
     onDone();
     if (installNow) {
-      await runInstall(r, release.tag, onDone);
+      await runInstall(r, release.tag, onDone);  // the entry follows the install (see syncAllShortcuts)
     } else {
       toast(r.name, adopt ? `Tracking, marked ${release.tag} as installed` : "Tracking for updates");
+      if (r.steam && adopt) {                    // already installed: the entry can be made now
+        const msg = await syncShortcut(r);
+        if (msg) toast(r.name, msg);
+        onDone();
+      }
     }
   };
+  const steamOk = !!info?.steamKinds?.includes(kind);
 
   return (
     // DialogBody is Steam's scroll container: it follows the controller's focus
@@ -127,6 +134,9 @@ export function AddModal({ closeModal, onDone }: { closeModal?: () => void; onDo
               : kind === "decky" ? "Decky still shows its install prompt" : "Otherwise you get a notification"} />
           <ToggleField label={`Already installed (${release.tag})`} checked={adopt} onChange={setAdopt}
             description="Track an app you installed yourself, without downloading it again" />
+          {steamOk && <ToggleField label="Add to my Steam library" checked={steam} onChange={setSteam}
+            description={adopt ? "Adds an entry for it now, or reuses the one you already have"
+              : "Added once it is installed, and kept right after every update"} />}
           <Focusable style={row}>
             {!adopt && <DialogButton disabled={busy || !asset} onClick={() => save(true)}>Install</DialogButton>}
             <DialogButton disabled={busy || !asset} onClick={() => save(false)}>{adopt ? "Track" : "Track only"}</DialogButton>
@@ -151,7 +161,13 @@ export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: (
   const change = async (c: Record<string, unknown>) => {
     const r = await changeApp(a.id, c);
     if (isErr(r)) toast(a.name, r.error);
-    else setA(r);
+    else {
+      setA(r);
+      if (r.steam) {                             // a new install path or kind: the Steam entry follows
+        const msg = await syncShortcut(r);
+        if (msg) { toast(r.name, msg); await reload(); }
+      }
+    }
     onDone();
   };
   const act = async (fn: () => Promise<void>) => {
@@ -270,16 +286,17 @@ export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: (
             {isErr(text) ? text.error : text || "No install has run yet."}</pre></ModalRoot>);
         }}>Install log</DialogButton>}
         <DialogButton onClick={() => showModal(<ConfirmModal strTitle={`Stop tracking ${a.name}?`}
-          strDescription={HAS_TARGET.includes(a.kind) ? `Delete ${a.target} as well, or keep the file?`
-            : "Decktainium forgets it. Whatever it installed stays where it is."}
+          strDescription={(HAS_TARGET.includes(a.kind) ? `Delete ${a.target} as well, or keep the file?`
+            : "Decktainium forgets it. Whatever it installed stays where it is.") +
+            (a.steamOwned && a.steamAppId ? " The Steam library entry Decktainium made for it is removed." : "")}
           strOKButtonText={HAS_TARGET.includes(a.kind) ? "Delete file too" : "Stop tracking"}
           strMiddleButtonText={HAS_TARGET.includes(a.kind) ? "Keep file" : undefined}
           bDestructiveWarning
           onOK={async () => {
-            if (HAS_TARGET.includes(a.kind)) await dropShortcut(a);   // its entry would open nothing now
+            await dropShortcut(a);               // nothing keeps an untracked entry right, so ours goes with it
             await removeApp(a.id, HAS_TARGET.includes(a.kind)); closeModal?.(); onDone();
           }}
-          onMiddleButton={async () => { await removeApp(a.id, false); closeModal?.(); onDone(); }} />)}>
+          onMiddleButton={async () => { await dropShortcut(a); await removeApp(a.id, false); closeModal?.(); onDone(); }} />)}>
           Remove…
         </DialogButton>
       </Focusable>

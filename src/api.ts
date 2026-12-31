@@ -54,7 +54,8 @@ export interface ShortcutPlan {
   spec: ShortcutSpec | null;  // null while nothing is installed
   present: boolean;           // the recorded entry is still in Steam
   existing: number;           // an entry of the user's that already launches it
-  stale: boolean;             // the recorded entry launches an old path
+  changes: Partial<Pick<ShortcutSpec, "name" | "exe" | "startDir" | "launchOptions">>;  // to set on our entry
+  stale: boolean;             // there are changes to set
 }
 
 export interface GitHubBudget {
@@ -113,6 +114,7 @@ export interface Inspection {
   linkType?: LinkType;
   releases: Release[];
   suggestion: { asset: string; kind: Kind; target: string; command: string } | null;
+  steamKinds: Kind[];         // kinds that can have a Steam library entry on this device
 }
 
 export interface DeckyRequest {
@@ -144,7 +146,8 @@ export const removeApp = callable<[id: string, uninstall: boolean], string[] | E
 export const check = callable<[id: string], CheckResult | Err>("check");
 export const installApp = callable<[id: string, tag: string, confirmed: boolean], InstallResult | Err>("install");
 export const shortcutPlan = callable<[id: string], ShortcutPlan | Err>("shortcut_plan");
-export const setShortcut = callable<[id: string, appid: number, owned: boolean], App | Err>("set_shortcut");
+export const setShortcut = callable<[id: string, appid: number, owned: boolean, applied?: ShortcutSpec],
+  App | Err>("set_shortcut");
 export const rollback = callable<[id: string], App | Err>("rollback");
 export const cancel = callable<[], boolean>("cancel");
 export const readLog = callable<[id: string], string | Err>("log");

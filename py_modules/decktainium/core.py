@@ -243,6 +243,7 @@ class Manager:
                           "assets": [dict(c, label=f"{c['name']} ({assets.KIND_LABELS[c['kind']]})")
                                      for c in assets.candidates(r["assets"])]} for r in shown],
             "suggestion": self.suggest(about["name"], best) if best else None,
+            "steamKinds": [k for k in shortcuts.KINDS if not shortcuts.supported({"kind": k})],
         }
 
     def suggest(self, repo, asset):
@@ -269,6 +270,7 @@ class Manager:
         kind = spec.get("kind")
         if kind not in assets.KINDS:
             raise ValueError("Pick what kind of download this is")
+        flatpaks = install.flatpak_apps(self.home, "") if kind == "flatpak" and spec.get("adopt") else {}
         with self.lock:
             app_id = slug(owner, repo)
             if any(a["id"] == app_id or (link and a.get("link") == link) for a in self.apps):
@@ -300,6 +302,11 @@ class Manager:
                 a["target"] = install.expand(a["target"], self.home)
             if spec.get("adopt"):
                 a["installed"], a["installedBy"] = spec.get("adoptTag") or tag, "adopt"
+                ref = shortcuts.guess_flatpak(a, flatpaks) if kind == "flatpak" else ""
+                if ref:                                   # what a Steam entry runs; an install records it for sure
+                    a["flatpakRef"] = ref
+            if spec.get("steam") and not shortcuts.supported(a):
+                a["steam"] = True                         # the UI adds the entry once something is installed
             self.apps.append(a)
             self.save()
         return self.view(a)
@@ -334,6 +341,8 @@ class Manager:
                         raise ValueError("That file belongs to an app the Armada Store keeps up to date")
                 if k == "pattern" and v:
                     re.compile(v)
+                if k == "steam" and v and shortcuts.supported(dict(a, **changes)):
+                    raise ValueError(shortcuts.supported(dict(a, **changes)))
                 if k == "installed":
                     a["installedBy"] = "adopt"
                 if k in ("prerelease", "pattern", "kind"):
@@ -542,21 +551,29 @@ class Manager:
         """What the UI needs to keep this project's Steam entry right:
              spec      what the entry should launch (None while nothing is installed)
              present   the recorded entry still exists in Steam
-             existing  an entry the user already has that launches the same thing (reused, never duplicated)"""
+             existing  an entry the user already has that launches the same thing (reused, never duplicated)
+             changes   {field: value} to set on the entry Decktainium made: after an update moved or renamed what
+                       it launches, or the project was renamed (an entry the user made is never changed)"""
         with self.lock:
             a = dict(self.get(app_id))
         spec = shortcuts.launch_spec(a)
         appid = a.get("steamAppId") or 0
-        present = bool(appid) and shortcuts.exists(appid, self.home)
+        current = shortcuts.entry(appid, self.home)
+        present = current is not None
         existing = 0 if present or not spec else shortcuts.find_existing(spec, self.home)
-        stale = bool(present and spec and a.get("steamOwned") and shortcuts.find_existing(spec, self.home) != appid)
-        return {"spec": spec, "present": present, "existing": existing, "stale": stale}
+        changes = shortcuts.changes(spec, a.get("steamSpec"), current) if a.get("steamOwned") and appid else {}
+        return {"spec": spec, "present": present, "existing": existing, "changes": changes, "stale": bool(changes)}
 
-    def set_shortcut(self, app_id, appid, owned=False):
-        """Record the Steam entry (appid 0: none). Owned entries were made by Decktainium and are removed with it."""
+    def set_shortcut(self, app_id, appid, owned=False, applied=None):
+        """Record the Steam entry (appid 0: none). Owned entries were made by Decktainium and are removed with it;
+        `applied` is the launch spec Decktainium set on it, so the next change sets only what differs."""
         with self.lock:
             a = self.get(app_id)
             a["steamAppId"], a["steamOwned"] = int(appid or 0), bool(owned and appid)
+            if not a["steamOwned"]:
+                a.pop("steamSpec", None)
+            elif applied:
+                a["steamSpec"] = {k: applied.get(k, "") for k in shortcuts.FIELDS}
             self.save()
             return self.view(a)
 

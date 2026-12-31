@@ -109,6 +109,72 @@ class Shortcuts(unittest.TestCase):
         self.assertIsNone(self.m.shortcut_plan(a["id"])["spec"], "not installed yet: added after the install")
         self.assertTrue(self.m.change(a["id"], {"steam": True})["steam"])
 
+    def test_entry_made_by_decktainium_follows_updates_but_keeps_user_edits(self):
+        a = self.installed()
+        spec = shortcuts.launch_spec(a)
+        self.m.set_shortcut(a["id"], 9, True, spec)
+        write_shortcuts(self.home, [{"appid": 9, "name": "Tool", "exe": f'"{a["target"]}"'}])
+        self.assertEqual(self.m.shortcut_plan(a["id"])["changes"], {}, "nothing moved: nothing to set")
+
+        self.m.change(a["id"], {"name": "Tool Deluxe"})
+        self.assertEqual(self.m.shortcut_plan(a["id"])["changes"], {"name": "Tool Deluxe"})
+        self.m.set_shortcut(a["id"], 9, True, shortcuts.launch_spec(self.m.get(a["id"])))
+
+        # the user renames the entry in Steam and adds a launch option: an update must not undo that
+        write_shortcuts(self.home, [{"appid": 9, "name": "Mine", "exe": f'"{a["target"]}"', "options": "FOO=1 %command%"}])
+        self.publish("v1.1", {"Tool-1.1-aarch64.AppImage": b"two"})
+        self.m.install(a["id"])
+        self.assertEqual(self.m.shortcut_plan(a["id"])["changes"], {})
+
+        new = os.path.join(self.home, "Games", "Tool.AppImage")
+        os.makedirs(os.path.dirname(new))
+        os.rename(a["target"], new)
+        self.m.change(a["id"], {"target": new})
+        plan = self.m.shortcut_plan(a["id"])
+        self.assertEqual(plan["changes"], {"exe": new, "startDir": os.path.dirname(new)})
+        self.assertTrue(plan["stale"])
+
+    def test_entry_the_user_made_is_never_changed(self):
+        a = self.installed()
+        self.m.set_shortcut(a["id"], 9, True, shortcuts.launch_spec(a))
+        view = self.m.set_shortcut(a["id"], 9, False)
+        self.assertNotIn("steamSpec", self.m.get(a["id"]))
+        self.m.change(a["id"], {"name": "Other"})
+        self.assertEqual(self.m.shortcut_plan(view["id"])["changes"], {})
+
+    def test_flatpak_entry_follows_a_new_app_id(self):
+        old = {"name": "Tool", "kind": "flatpak", "installed": "v1", "flatpakRef": "org.example.Tool"}
+        new = dict(old, flatpakRef="io.github.example.Tool")
+        self.assertEqual(shortcuts.changes(shortcuts.launch_spec(new), shortcuts.launch_spec(old), None),
+                         {"launchOptions": shortcuts.launch_spec(new)["launchOptions"]})
+        # entries made before Decktainium recorded what it set: compared with Steam's own file
+        current = {"exe": '"/usr/bin/flatpak"', "launchoptions": "run org.example.Tool"}
+        self.assertEqual(set(shortcuts.changes(shortcuts.launch_spec(new), None, current)), {"launchOptions"})
+        self.assertEqual(shortcuts.changes(shortcuts.launch_spec(old), None, current), {})
+
+    def test_adopted_flatpak_finds_its_app_id(self):
+        installed = {"org.example.Tool": "abc", "org.other.App": "def"}
+        self.assertEqual(shortcuts.guess_flatpak({"name": "Tool", "repo": "tool"}, installed), "org.example.Tool")
+        self.assertEqual(shortcuts.guess_flatpak({"name": "Nope", "repo": "nope"}, installed), "")
+        self.assertEqual(shortcuts.guess_flatpak({"name": "Tool"}, dict(installed, **{"com.x.Tool": "1"})), "",
+                         "two candidates: none is guessed")
+        with mock.patch("decktainium.install.flatpak_apps", return_value=installed):
+            a = self.add(kind="flatpak", asset="Tool.flatpak", tag="v1", name="Tool", adopt=True, steam=True)
+        self.assertTrue(a["steam"])
+        self.assertEqual(self.m.get(a["id"])["flatpakRef"], "org.example.Tool")
+        self.assertIsNotNone(self.m.shortcut_plan(a["id"])["spec"])
+
+    def test_option_on_add_only_for_kinds_steam_can_start(self):
+        self.assertTrue(self.add(kind="appimage", asset="Tool.AppImage", tag="v1", steam=True)["steam"])
+        d = self.m.add({"url": "https://github.com/me/plugin", "kind": "decky", "tag": "v1", "steam": True})
+        self.assertFalse(d["steam"])
+        self.assertTrue(d["steamBlocked"])
+        with self.assertRaises(ValueError):
+            self.m.change(d["id"], {"steam": True})
+        self.publish("v1", {"Tool-1.0-aarch64.AppImage": b"one"})
+        self.assertIn("appimage", self.m.inspect("https://github.com/me/tool")["steamKinds"])
+        self.assertNotIn("decky", self.m.inspect("https://github.com/me/tool")["steamKinds"])
+
 
 if __name__ == "__main__":
     unittest.main()

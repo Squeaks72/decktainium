@@ -5,7 +5,7 @@ reads Steam's shortcuts.vdf to find entries that already exist, so a project the
 reused instead of duplicated. Launches follow the ArmadaOS convention the Armada Store uses: the file itself is
 the target, run through armada-game-launch, and Android apps through the lepton_armada compatibility tool.
 """
-import glob, os, struct
+import glob, os, re, struct
 
 LAUNCH_WRAPPER = "/usr/libexec/armada/armada-game-launch"
 DEFAULT_LAUNCH_OPTIONS = f"{LAUNCH_WRAPPER} %command%"
@@ -107,5 +107,41 @@ def find_existing(spec, home):
     return 0
 
 
+def entry(appid, home):
+    """The Steam entry with this appid, as shortcuts.vdf has it, or None."""
+    return next((s for s in steam_shortcuts(home) if appid and s.get("appid") == appid), None)
+
+
 def exists(appid, home):
-    return any(s.get("appid") == appid for s in steam_shortcuts(home))
+    return entry(appid, home) is not None
+
+
+FIELDS = ("name", "exe", "startDir", "launchOptions")
+
+
+def changes(spec, applied, current):
+    """What to set on an entry Decktainium made so it launches `spec` again: {field: value}, empty when nothing.
+
+    `applied` is the spec it last set on the entry. Only fields Decktainium itself changed since then are set, so
+    a name or launch option the user edited in Steam stays theirs. Entries made before Decktainium recorded that
+    (`applied` empty) are compared with what Steam has (`current`, from shortcuts.vdf): the program and its folder,
+    and for a Flatpak the app it runs."""
+    if not spec:
+        return {}
+    if applied:
+        return {k: spec[k] for k in FIELDS if spec.get(k) != applied.get(k)}
+    if not current:
+        return {}
+    out = {}
+    if not _same_exe(current.get("exe", ""), spec["exe"]):
+        out["exe"], out["startDir"] = spec["exe"], spec["startDir"]
+    if spec["exe"] == FLATPAK and spec["launchOptions"].split(" run ", 1)[-1] not in current.get("launchoptions", ""):
+        out["launchOptions"] = spec["launchOptions"]
+    return out
+
+
+def guess_flatpak(a, installed):
+    """The app id of an adopted Flatpak, from the installed app ids: the one whose last part is the project's name."""
+    names = {re.sub(r"[^a-z0-9]", "", (a.get(k) or "").lower()) for k in ("name", "repo")} - {""}
+    hits = [ref for ref in installed if re.sub(r"[^a-z0-9]", "", ref.rsplit(".", 1)[-1].lower()) in names]
+    return hits[0] if len(hits) == 1 else ""

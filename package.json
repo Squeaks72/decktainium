@@ -1,6 +1,6 @@
 {
   "name": "decktainium",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Install and update apps, plugins and tools from GitHub and Forgejo releases, from Gaming Mode.",
   "type": "module",
   "scripts": {

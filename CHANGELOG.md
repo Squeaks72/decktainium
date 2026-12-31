@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0
+
+- New kind **Flatpak app**: an app from Flathub or another Flatpak remote, tracked by its app id, in the user's or
+  the system's installation. *Add a project → Flatpak app…* lists the installed apps (or takes an app id) and finds
+  where each one is installed and which remote it came from. An app that is not installed yet can be installed from
+  a remote that has it.
+- Updates are checked with `flatpak remote-info` against the app's own remote, and installed with
+  `flatpak update --noninteractive -y`. A new build counts as an update even when its version number did not change.
+  *Notify* / *update automatically*, skip, pause and roll back (to the previous commit) work as for other projects.
+- System-wide apps: when flatpak needs an administrator to update one, Decktainium says so (and notifies, for
+  automatic updates) instead of failing silently.
+- Updates made outside Decktainium (Discover, a terminal) are noticed at the next check.
+- Flatpak apps can have **Add to my Steam library**: the entry runs `flatpak run <app id>`, is named after the app,
+  and is removed with the project or when the option is turned off.
+
 ## 0.2.0
 
 - **Add to my Steam library** can be turned on when you add or adopt a project, not only in its settings. It is offered

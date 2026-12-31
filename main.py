@@ -94,6 +94,12 @@ class Plugin:
     async def inspect(self, url: str, prerelease: bool = False):
         return await self._call(self.m.inspect, url, prerelease)
 
+    async def flatpak_choices(self):
+        return await self._call(self.m.flatpak_choices)
+
+    async def inspect_flatpak(self, app_id: str, installation: str = ""):
+        return await self._call(self.m.inspect_flatpak, app_id, installation)
+
     async def add(self, spec: dict):
         return await self._call(self.m.add, spec)
 

@@ -10,6 +10,7 @@ KIND_LABELS = {
     "archive": "Archive + install script",
     "binary": "Program (~/.local/bin)",
     "file": "Download only",
+    "flatpak-remote": "Flatpak app",          # installed from a Flatpak remote, not from a release file (see flatpaks.py)
 }
 # never installable here: other systems, signatures, checksums, source code
 SKIP = re.compile(r"\.(exe|msi|msix|dmg|pkg|deb|rpm|snap|ipa|appx|sig|asc|minisig|pem|sha\d*|sha\d+sum|md5|b3|txt|json|yml|"

@@ -1,6 +1,7 @@
 import { callable } from "@decky/api";
 
-export type Kind = "appimage" | "decky" | "apk" | "flatpak" | "archive" | "binary" | "file";
+export type Kind = "appimage" | "decky" | "apk" | "flatpak" | "archive" | "binary" | "file" | "flatpak-remote";
+export type Installation = "user" | "system";
 export type Policy = "notify" | "auto";
 
 export type LinkType = "file" | "feed";   // a fixed download link / a release list in GitHub's format
@@ -40,6 +41,34 @@ export interface App {
   steamAppId: number;         // that entry (0: none yet)
   steamOwned: boolean;        // Decktainium made it (one the user made is reused and never removed)
   steamBlocked: string;       // why this project cannot have one ("" if it can)
+  // kind "flatpak-remote": a Flatpak app tracked by id, checked and updated by flatpak itself
+  flatpakRef?: string;        // the app id
+  flatpakInstallation?: Installation;
+  flatpakRemote?: string;     // the remote it came from (its origin)
+}
+
+export interface FlatpakChoice {
+  id: string;
+  name: string;
+  version: string;
+  branch: string;
+  arch: string;
+  origin: string;
+  installation: Installation;
+  tracked: boolean;           // a project already tracks it
+}
+
+export interface FlatpakInspection {
+  appId: string;
+  name: string;
+  installed: boolean;
+  installation: Installation;
+  remote: string;
+  version: string;            // installed ("" when not installed)
+  latest: string;             // what the remote has now ("" when it could not say: see error)
+  error: string;
+  choices: { remote: string; installation: Installation; version: string }[];   // not installed: where it can come from
+  steam: boolean;             // can have a Steam library entry
 }
 
 export interface ShortcutSpec {
@@ -140,6 +169,8 @@ export const isErr = (r: unknown): r is Err => typeof r === "object" && r !== nu
 
 export const getState = callable<[], State | Err>("state");
 export const inspect = callable<[url: string, prerelease: boolean], Inspection | Err>("inspect");
+export const flatpakChoices = callable<[], FlatpakChoice[] | Err>("flatpak_choices");
+export const inspectFlatpak = callable<[appId: string, installation: string], FlatpakInspection | Err>("inspect_flatpak");
 export const addApp = callable<[spec: Record<string, unknown>], App | Err>("add");
 export const changeApp = callable<[id: string, changes: Record<string, unknown>], App | Err>("change");
 export const removeApp = callable<[id: string, uninstall: boolean], string[] | Err>("remove");

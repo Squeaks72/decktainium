@@ -12,7 +12,7 @@ DEFAULT_LAUNCH_OPTIONS = f"{LAUNCH_WRAPPER} %command%"
 ANDROID_COMPAT_TOOL = "lepton_armada"
 ANDROID_COMPAT_TOOL_DIR = "/usr/share/steam/compatibilitytools.d/lepton-armada"
 FLATPAK = "/usr/bin/flatpak"
-KINDS = ("appimage", "binary", "apk", "flatpak")     # the kinds that install something Steam can start
+KINDS = ("appimage", "binary", "apk", "flatpak", "flatpak-remote")   # the kinds that install something Steam can start
 
 
 def options(extra=""):
@@ -35,7 +35,7 @@ def launch_spec(a):
     """What the entry runs: {name, exe, startDir, launchOptions[, compatTool]}, or None while nothing is installed."""
     if supported(a) or not a.get("installed"):
         return None
-    if a["kind"] == "flatpak":
+    if a["kind"] in ("flatpak", "flatpak-remote"):
         ref = a.get("flatpakRef")
         if not ref:
             return None

@@ -1,8 +1,8 @@
 import { ConfirmModal, DialogBody, DialogButton, DialogHeader, DropdownItem, Field, Focusable, ModalRoot, showModal,
   SliderField, TextField, ToggleField } from "@decky/ui";
-import { useState } from "react";
-import { addApp, App, changeApp, check, getState, Inspection, inspect, isErr, Kind, readLog, removeApp, rollback,
-  setSettings, setToken, State } from "./api";
+import { useEffect, useState } from "react";
+import { addApp, App, changeApp, check, FlatpakChoice, flatpakChoices, FlatpakInspection, getState, Inspection, inspect,
+  inspectFlatpak, isErr, Kind, readLog, removeApp, rollback, setSettings, setToken, State } from "./api";
 import { budgetLine, checkSummary, runInstall, toast, when } from "./actions";
 import { dropShortcut, syncShortcut } from "./steam";
 
@@ -100,7 +100,10 @@ export function AddModal({ closeModal, onDone }: { closeModal?: () => void; onDo
       <ToggleField label="Include pre-releases" checked={pre} onChange={setPre} />
       <Focusable style={row}>
         <DialogButton disabled={busy || !url.trim()} onClick={lookUp}>{busy && !info ? "Looking up…" : "Look up releases"}</DialogButton>
+        <DialogButton onClick={() => { closeModal?.(); showModal(<FlatpakAddModal onDone={onDone} />); }}>
+          Flatpak app…</DialogButton>
       </Focusable>
+      <div style={{ ...muted, marginTop: "6px" }}>Flatpak app: one from Flathub or another Flatpak remote, by its app id.</div>
       {error && <div style={{ color: "#ff8080", marginTop: "8px" }}>{error}</div>}
       {info?.linkType === "file" && <div style={{ ...muted, marginTop: "8px" }}>
         A download link: each new build counts as an update ({release?.tag} is the build there now).</div>}
@@ -143,6 +146,118 @@ export function AddModal({ closeModal, onDone }: { closeModal?: () => void; onDo
           </Focusable>
         </>
       )}
+      </DialogBody>
+    </ModalRoot>
+  );
+}
+
+// ------------------------------------------------------------------ add a Flatpak app from a remote
+const where = (installation: string, remote: string) => `${installation} installation, remote ${remote}`;
+
+export function FlatpakAddModal({ closeModal, onDone }: { closeModal?: () => void; onDone: () => void }) {
+  const [choices, setChoices] = useState<FlatpakChoice[] | null>(null);
+  const [picked, setPicked] = useState("");          // "<installation>/<app id>" from the picker, "" to type one
+  const [appId, setAppId] = useState("");
+  const [info, setInfo] = useState<FlatpakInspection | null>(null);
+  const [source, setSource] = useState(0);           // not installed: which remote to install it from
+  const [name, setName] = useState("");
+  const [auto, setAuto] = useState(false);
+  const [steam, setSteam] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    flatpakChoices().then((r) => {
+      if (isErr(r)) { setError(r.error); setChoices([]); } else setChoices(r);
+    });
+  }, []);
+
+  const lookUp = async (id: string, installation: string) => {
+    setBusy(true);
+    setError("");
+    setInfo(null);
+    const r = await inspectFlatpak(id.trim(), installation);
+    setBusy(false);
+    if (isErr(r)) { setError(r.error); return; }
+    setInfo(r);
+    setName(r.name);
+    setSource(0);
+  };
+
+  const save = async (installNow: boolean) => {
+    if (!info) return;
+    const from = info.installed ? undefined : info.choices[source];
+    setBusy(true);
+    const r = await addApp({ kind: "flatpak-remote", appId: info.appId, name, policy: auto ? "auto" : "notify",
+      installation: from?.installation ?? info.installation, remote: from?.remote, steam: steam && info.steam });
+    setBusy(false);
+    if (isErr(r)) { setError(r.error); return; }
+    closeModal?.();
+    await check(r.id);
+    onDone();
+    if (installNow) {
+      await runInstall(r, "", onDone);           // the Steam entry follows the install (see syncAllShortcuts)
+      return;
+    }
+    toast(r.name, info.installed ? `Tracking ${info.version} (${where(info.installation, info.remote)})` : "Tracking for updates");
+    if (r.steam && info.installed) {
+      const msg = await syncShortcut(r);
+      if (msg) toast(r.name, msg);
+      onDone();
+    }
+  };
+
+  const options = [{ data: "", label: choices === null ? "Reading installed apps…" : "Type an app id below" },
+    ...(choices ?? []).map((c) => ({ data: `${c.installation}/${c.id}`,
+      label: `${c.name} · ${c.id} (${c.installation}, ${c.origin})${c.tracked ? " · tracked" : ""}` }))];
+  return (
+    <ModalRoot closeModal={closeModal}>
+      <DialogHeader>Add a Flatpak app</DialogHeader>
+      <DialogBody>
+        <div style={muted}>For apps from Flathub or another Flatpak remote. flatpak checks and installs the updates.</div>
+        <DropdownItem label="Installed app" rgOptions={options} selectedOption={picked} onChange={(o) => {
+          setPicked(o.data);
+          if (!o.data) return;
+          const [installation, id] = [o.data.slice(0, o.data.indexOf("/")), o.data.slice(o.data.indexOf("/") + 1)];
+          setAppId(id);
+          lookUp(id, installation);
+        }} />
+        <TextField label="App id" description="For example io.github.example.App" value={appId}
+          onChange={(e) => { setAppId(e.target.value); setPicked(""); setInfo(null); }} />
+        <Focusable style={row}>
+          <DialogButton disabled={busy || !appId.trim()} onClick={() => lookUp(appId, "")}>
+            {busy && !info ? "Looking up…" : "Look up"}</DialogButton>
+        </Focusable>
+        {error && <div style={{ color: "#ff8080", marginTop: "8px" }}>{error}</div>}
+        {info && (
+          <>
+            <div style={{ marginTop: "10px" }}>
+              {info.installed
+                ? `Installed: ${info.version} (${where(info.installation, info.remote)}).` +
+                  (info.latest ? ` The remote has ${info.latest}.` : "")
+                : "Not installed yet. Pick where to install it from."}
+            </div>
+            {info.error && <div style={{ ...muted, color: "#ffbb55" }}>{info.error}</div>}
+            {info.installed && info.installation === "system" && <div style={muted}>
+              Installed for all users: flatpak may need an administrator to update it. If it does, Decktainium tells
+              you instead of updating.</div>}
+            {!info.installed && <DropdownItem label="Install from" selectedOption={source}
+              rgOptions={info.choices.map((c, i) => ({ data: i, label: `${c.remote} (${c.installation}) · ${c.version}` }))}
+              onChange={(o) => setSource(o.data)} />}
+            <TextField label="Name" value={name} onChange={(e) => setName(e.target.value)} />
+            <ToggleField label="Update automatically" checked={auto} onChange={setAuto}
+              description="Otherwise you get a notification" />
+            {info.steam && <ToggleField label="Add to my Steam library" checked={steam} onChange={setSteam}
+              description={info.installed ? `Runs flatpak run ${info.appId}. Adds it now, or reuses the entry you already have`
+                : "Added once it is installed, and kept right after every update"} />}
+            <Focusable style={row}>
+              {!info.installed && <DialogButton disabled={busy || !info.choices.length} onClick={() => save(true)}>
+                Install</DialogButton>}
+              <DialogButton disabled={busy || (!info.installed && !info.choices.length)} onClick={() => save(false)}>
+                {info.installed ? "Track" : "Track only"}</DialogButton>
+            </Focusable>
+          </>
+        )}
       </DialogBody>
     </ModalRoot>
   );
@@ -201,6 +316,7 @@ export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: (
     await runInstall(a, tag, onDone);
   });
 
+  const remote = a.kind === "flatpak-remote";        // flatpak picks the build: no release files, versions or pre-releases
   const state = a.error ? a.error : a.update ? `Update available: ${a.installed || "not installed"} → ${a.latest}`
     : a.installed ? "Up to date" : "Not installed";
   return (
@@ -241,7 +357,7 @@ export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: (
       <ToggleField label="Update automatically" checked={a.policy === "auto"}
         description={a.kind === "archive" ? "Runs each new release's install script without asking" : undefined}
         onChange={(v) => change({ policy: v ? "auto" : "notify" })} />
-      <ToggleField label="Include pre-releases" checked={a.prerelease} onChange={(v) => change({ prerelease: v })} />
+      {!remote && <ToggleField label="Include pre-releases" checked={a.prerelease} onChange={(v) => change({ prerelease: v })} />}
       <ToggleField label="Pause updates for this app" checked={a.pinned} onChange={(v) => change({ pinned: v })} />
       {!a.steamBlocked && <ToggleField label="Add to my Steam library" checked={a.steam}
         description={a.steam && a.steamAppId ? (a.steamOwned ? "In your library. Updates keep using the same entry."
@@ -260,7 +376,7 @@ export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: (
           }
           await reload();
         })} />}
-      {a.tags.length > 0 && (
+      {!remote && a.tags.length > 0 && (
         <Focusable style={{ display: "flex", gap: "8px", alignItems: "flex-end" }}>
           <div style={{ flex: 1 }}>
             <DropdownItem label="Install a specific version" rgOptions={a.tags.map((t) => ({ data: t, label: t }))}
@@ -270,15 +386,15 @@ export function AppModal({ app, closeModal, onDone }: { app: App; closeModal?: (
             onClick={() => install(version)}>Install</DialogButton>
         </Focusable>
       )}
-      <DropdownItem label="Installed version is" description="Correct it if you updated the app yourself"
+      {!remote && <DropdownItem label="Installed version is" description="Correct it if you updated the app yourself"
         rgOptions={[{ data: "", label: "not installed" }, ...a.tags.map((t) => ({ data: t, label: t }))]}
-        selectedOption={a.installed} onChange={(o) => change({ installed: o.data })} />
+        selectedOption={a.installed} onChange={(o) => change({ installed: o.data })} />}
       {HAS_TARGET.includes(a.kind) && <TextField label="Install to" value={target} onChange={(e) => setTarget(e.target.value)}
         onBlur={() => target !== a.target && change({ target })} />}
       {a.kind === "archive" && <TextField label="Install command" description="Empty: found automatically" value={command}
         onChange={(e) => setCommand(e.target.value)} onBlur={() => command !== a.command && change({ command })} />}
-      <TextField label="Download name pattern" description="Regular expression for the release file" value={pattern}
-        onChange={(e) => setPattern(e.target.value)} onBlur={() => pattern !== a.pattern && change({ pattern })} />
+      {!remote && <TextField label="Download name pattern" description="Regular expression for the release file" value={pattern}
+        onChange={(e) => setPattern(e.target.value)} onBlur={() => pattern !== a.pattern && change({ pattern })} />}
       <Focusable style={row}>
         {a.kind === "archive" && <DialogButton onClick={async () => {
           const text = await readLog(a.id);
@@ -332,7 +448,8 @@ export function UpdatesModal({ apps, closeModal, onDone }: { apps: App[]; closeM
         {apps.map((a) => (
           <ToggleField key={a.id} label={a.name} checked={!skip.has(a.id)}
             description={`${a.installed || "not installed"} → ${a.latest} · ${a.kindLabel}` +
-              (a.kind === "archive" ? " · runs its install script" : a.kind === "decky" ? " · Decky asks to confirm" : "")}
+              (a.kind === "archive" ? " · runs its install script" : a.kind === "decky" ? " · Decky asks to confirm"
+                : a.kind === "flatpak-remote" && a.flatpakInstallation === "system" ? " · may need an administrator" : "")}
             onChange={(on) => setSkip((old) => {
               const next = new Set(old);
               if (on) next.delete(a.id); else next.add(a.id);

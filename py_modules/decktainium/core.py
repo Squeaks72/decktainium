@@ -7,13 +7,14 @@ Files (in the plugin's settings folder, never in the repository):
 """
 import json, os, re, shutil, threading, time, urllib.parse
 
-from . import assets, install, shortcuts, sources, versions
+from . import assets, flatpaks, install, shortcuts, sources, versions
 from .install import InstallError
 
 SELF = {"host": "github.com", "owner": "Squeaks72", "repo": "decktainium", "name": "Decktainium", "kind": "decky",
         "deckyName": "Decktainium"}
 DEFAULT_SETTINGS = {"checkHours": 12, "notify": True, "notifyAuto": True}   # notify: update available; notifyAuto: auto-updated
 POLICIES = ("notify", "auto")
+REMOTE = "flatpak-remote"   # a Flatpak app from a remote: tracked by app id, checked and updated by flatpak itself
 RECHECK_S = 60          # a project checked this recently is not asked about again (repeated "Check now" presses)
 PACE_S = 0.4            # pause between GitHub requests in a bulk check, to stay clear of GitHub's abuse limits
 
@@ -81,6 +82,8 @@ class Manager:
 
     @staticmethod
     def _api_url(a, limit=15):
+        if a["host"] == "flatpak":
+            return ""
         if a["host"] == "link":
             return a.get("link") or ""
         if a["host"] == "github.com":
@@ -156,16 +159,31 @@ class Manager:
 
     def view(self, a):
         latest = a.get("latest") or ""
-        # a fixed download link has build stamps, not versions: any different build is the update
-        differs = latest != a.get("installed") if a.get("linkType") == "file" else versions.newer(latest, a.get("installed"))
+        if a["kind"] == REMOTE:                   # flatpak builds: a different commit on the remote is the update
+            differs = bool(a.get("latestCommit")) and not flatpaks.same_commit(a["latestCommit"], a.get("installedCommit"))
+        elif a.get("linkType") == "file":         # a fixed download link has build stamps, not versions
+            differs = latest != a.get("installed")
+        else:
+            differs = versions.newer(latest, a.get("installed"))
         update = bool(latest) and differs and latest != a.get("skip") and not a.get("pinned")
         target = a.get("target") or ""
+        if a["kind"] == REMOTE:
+            rollback = bool(a.get("previous") and a.get("previousCommit") and a.get("installed"))
+        else:
+            rollback = bool(a.get("previous")) and (a["kind"] == "archive" or
+                                                   (bool(target) and os.path.exists(target + ".previous")))
         return dict(a, update=update, status=self.status.get(a["id"], ""), kindLabel=assets.KIND_LABELS.get(a["kind"], ""),
-                    canRollback=bool(a.get("previous")) and (a["kind"] == "archive" or
-                                                             (bool(target) and os.path.exists(target + ".previous"))),
-                    url=a.get("link") or sources.repo_url(a["host"], a["owner"], a["repo"]),
+                    canRollback=rollback, url=self._url(a),
                     steam=bool(a.get("steam")), steamAppId=a.get("steamAppId") or 0, steamOwned=bool(a.get("steamOwned")),
                     steamBlocked=shortcuts.supported(a))
+
+    @staticmethod
+    def _url(a):
+        if a["kind"] == REMOTE:
+            where = f"{a.get('flatpakInstallation') or 'user'} installation, remote {a.get('flatpakRemote') or '?'}"
+            web = f"https://flathub.org/apps/{a['flatpakRef']}" if a.get("flatpakRemote") == "flathub" else a["flatpakRef"]
+            return f"{web} ({where})"
+        return a.get("link") or sources.repo_url(a["host"], a["owner"], a["repo"])
 
     @staticmethod
     def _why_none(a, rels):
@@ -257,8 +275,168 @@ class Manager:
                 "apk": f"~/Applications/Android/{safe}.apk",
                 "file": f"~/Downloads/{asset_name or safe}"}.get(kind, "")
 
+    # ------------------------------------------------------------------ Flatpak apps from a remote
+    def flatpak_choices(self):
+        """The installed Flatpak apps, for the picker: each says whether a project already tracks it."""
+        tracked = {(a.get("flatpakRef"), a.get("flatpakInstallation")) for a in self.apps if a["kind"] == REMOTE}
+        return [dict(app, tracked=(app["id"], app["installation"]) in tracked) for app in flatpaks.installed(self.home)]
+
+    def inspect_flatpak(self, app_id, installation=""):
+        """An app to track by id. Installed: where from, and what its remote has now. Not installed: the remotes that
+        offer it (it is installed from one of them)."""
+        app_id = (app_id or "").strip()
+        if not flatpaks.valid_id(app_id):
+            raise ValueError("Enter a Flatpak app id, like io.github.example.App")
+        steam = not shortcuts.supported({"kind": REMOTE})
+        app = flatpaks.find(self.home, app_id, installation)
+        if app:
+            out = {"appId": app_id, "name": app["name"], "installed": True, "installation": app["installation"],
+                   "remote": app["origin"], "version": flatpaks.label(app["version"], app["commit"]), "latest": "",
+                   "error": "", "choices": [], "steam": steam}
+            try:
+                info = flatpaks.remote_info(self.home, app["installation"], app["origin"], flatpaks.ref(app))
+                out["latest"] = self._latest_label(info, app)
+            except sources.SourceError as e:
+                out["error"] = str(e)
+            return out
+        found = flatpaks.locate(self.home, app_id)
+        if not found:
+            raise ValueError(f"{app_id} is not installed, and no Flatpak remote on this device has it")
+        return {"appId": app_id, "name": found[0]["name"] or app_id.rsplit(".", 1)[-1], "installed": False,
+                "installation": found[0]["installation"], "remote": found[0]["remote"], "version": "",
+                "latest": flatpaks.label(found[0]["version"], found[0]["commit"]), "error": "", "steam": steam,
+                "choices": [{"remote": f["remote"], "installation": f["installation"],
+                             "version": flatpaks.label(f["version"], f["commit"])} for f in found]}
+
+    @staticmethod
+    def _latest_label(info, app):
+        """The remote's build as a version; when it has the installed version's number but is another build, the
+        commit is added so the two can be told apart."""
+        latest = flatpaks.label(info["version"], info["commit"])
+        if app and not flatpaks.same_commit(info["commit"], app.get("commit")) and \
+                latest == flatpaks.label(app.get("version"), app.get("commit")):
+            latest = f"{latest} ({info['commit'][:7]})"
+        return latest
+
+    def _add_flatpak(self, spec):
+        app_id = (spec.get("appId") or "").strip()
+        if not flatpaks.valid_id(app_id):
+            raise ValueError("Enter a Flatpak app id, like io.github.example.App")
+        installation = spec.get("installation") if spec.get("installation") in flatpaks.INSTALLATIONS else ""
+        app = flatpaks.find(self.home, app_id, installation)
+        if app:
+            installation, remote = app["installation"], app["origin"]
+        else:
+            remote = (spec.get("remote") or "").strip()
+            if not installation or not any(r["name"] == remote and r["installation"] == installation
+                                           for r in flatpaks.remotes(self.home)):
+                raise ValueError(f"{app_id} is not installed: pick the Flatpak remote to install it from")
+        with self.lock:
+            if any(a["kind"] == REMOTE and a.get("flatpakRef") == app_id and a.get("flatpakInstallation") == installation
+                   for a in self.apps):
+                raise ValueError("This Flatpak app is already tracked")
+            base = slug("flatpak", app_id)
+            app_key = base if not any(a["id"] == base for a in self.apps) else slug("flatpak", f"{app_id}-{installation}")
+            a = {
+                "id": app_key, "host": "flatpak", "owner": installation, "repo": app_id,
+                "name": (spec.get("name") or (app or {}).get("name") or app_id.rsplit(".", 1)[-1]).strip()[:60],
+                "kind": REMOTE, "pattern": "", "target": "", "command": "",
+                "policy": spec.get("policy") if spec.get("policy") in POLICIES else "notify", "prerelease": False,
+                "installed": "", "installedBy": "", "previous": "", "skip": "", "pinned": False,
+                "latest": "", "tags": [], "notes": "", "releaseUrl": "", "checked": 0, "error": "", "verified": None,
+                "deckyName": "", "added": self.now(),
+                "flatpakRef": app_id, "flatpakInstallation": installation, "flatpakRemote": remote,
+                "flatpakArch": (app or {}).get("arch", ""), "flatpakBranch": (app or {}).get("branch", ""),
+                "installedCommit": "", "latestCommit": "", "previousCommit": "",
+            }
+            if app:
+                self._read_flatpak(a, app)
+                a["installedBy"] = "adopt"
+            if spec.get("steam") and not shortcuts.supported(a):
+                a["steam"] = True
+            self.apps.append(a)
+            self.save()
+        return self.view(a)
+
+    def _read_flatpak(self, a, app):
+        """Take what is installed from flatpak itself: it may have been updated outside Decktainium (Discover)."""
+        if not app:
+            a["installed"], a["installedCommit"] = "", ""
+            return
+        if not flatpaks.same_commit(app["commit"], a.get("installedCommit")):
+            if flatpaks.same_commit(app["commit"], a.get("latestCommit")) and a.get("latest"):
+                a["installed"] = a["latest"]
+            else:
+                a["installed"] = flatpaks.label(app["version"], app["commit"])
+            a["installedCommit"] = app["commit"]
+        a["flatpakRemote"] = app["origin"] or a.get("flatpakRemote", "")
+        a["flatpakArch"], a["flatpakBranch"] = app["arch"], app["branch"]
+
+    def _flatpak_ref(self, a):
+        return flatpaks.ref({"id": a["flatpakRef"], "arch": a.get("flatpakArch"), "branch": a.get("flatpakBranch")})
+
+    def _check_flatpak(self, a):
+        app = flatpaks.find(self.home, a["flatpakRef"], a.get("flatpakInstallation"))
+        with self.lock:
+            self._read_flatpak(a, app)
+        info = flatpaks.remote_info(self.home, a["flatpakInstallation"], a["flatpakRemote"], self._flatpak_ref(a))
+        with self.lock:
+            a["latest"] = self._latest_label(info, app)
+            a["latestCommit"] = info["commit"]
+            a["tags"], a["notes"], a["releaseUrl"] = [a["latest"]], "", ""
+            a["error"], a["checked"] = "", self.now()
+
+    def _install_flatpak(self, a, tag):
+        """Update the app (or install it from its remote) with flatpak; a system installation may refuse without an
+        administrator, which is reported as the error."""
+        if tag and a.get("latest") and tag != a["latest"] and tag != a.get("installed"):
+            raise InstallError("Flatpak apps can only be updated to the newest build their remote has")
+        installation, remote = a["flatpakInstallation"], a["flatpakRemote"]
+        before = flatpaks.find(self.home, a["flatpakRef"], installation)
+        self.status[a["id"]] = "Updating with flatpak" if before else "Installing with flatpak"
+        self.emit("progress", a["id"], self.status[a["id"]])
+        was = ""
+        if before:
+            with self.lock:
+                self._read_flatpak(a, before)
+                was = a["installed"]
+            full = flatpaks.full_commit(self.home, installation, self._flatpak_ref(a))
+            if flatpaks.same_commit(full, a["installedCommit"]):
+                a["installedCommit"] = full            # a rollback needs all of it
+            flatpaks.update(self.home, installation, self._flatpak_ref(a), a["flatpakRef"])
+        else:
+            flatpaks.install_app(self.home, installation, remote, self._flatpak_ref(a), a["flatpakRef"])
+        after = flatpaks.find(self.home, a["flatpakRef"], installation)
+        if not after:
+            raise InstallError(f"flatpak finished, but {a['flatpakRef']} is not installed")
+        verified = next((r["verified"] for r in flatpaks.remotes(self.home)
+                         if r["name"] == after["origin"] and r["installation"] == installation), None)
+        with self.lock:
+            old_commit = a.get("installedCommit", "")
+            self._read_flatpak(a, after)
+            if old_commit and not flatpaks.same_commit(old_commit, after["commit"]):
+                a["previousCommit"] = old_commit
+        return self._installed(a, a["installed"], verified, previous=was)
+
+    def _rollback_flatpak(self, a):
+        prev, commit = a.get("previous"), a.get("previousCommit")
+        if not (prev and commit):
+            raise InstallError("No previous build to go back to")
+        flatpaks.update(self.home, a["flatpakInstallation"], self._flatpak_ref(a), a["flatpakRef"], commit=commit)
+        after = flatpaks.find(self.home, a["flatpakRef"], a["flatpakInstallation"])
+        if not after or not flatpaks.same_commit(after["commit"], commit):
+            raise InstallError("flatpak did not go back to the previous build")
+        with self.lock:
+            left, left_commit = a["installed"], a.get("installedCommit", "")
+            a["installed"], a["installedCommit"] = prev, after["commit"]
+            a["previous"], a["previousCommit"] = left, left_commit
+            a["skip"] = left                       # don't offer the build we just left straight back
+            self.save()
+
     # ------------------------------------------------------------------ tracking
     def add(self, spec):
+        if spec.get("kind") == REMOTE:
+            return self._add_flatpak(spec)
         link = (spec.get("link") or "").strip()
         if link:
             if "://" not in link:
@@ -333,8 +511,11 @@ class Manager:
                     raise ValueError(f"Cannot change {k}")
                 if k == "policy" and v not in POLICIES:
                     raise ValueError("Unknown update policy")
-                if k == "kind" and v not in assets.KINDS:
-                    raise ValueError("Unknown kind")
+                if k == "kind" and v != a["kind"] and (v not in assets.KINDS or a["kind"] == REMOTE):
+                    raise ValueError("Unknown kind" if v not in assets.KINDS and v != REMOTE else
+                                     "A Flatpak app from a remote cannot become another kind: track it again instead")
+                if k == "installed" and a["kind"] == REMOTE:
+                    raise ValueError("The installed version of a Flatpak app is read from flatpak")
                 if k == "target" and v and a["kind"] not in ("archive", "decky", "flatpak"):
                     v = install.expand(v, self.home)
                     if self.managed_by_store("", "", "", v):
@@ -385,6 +566,12 @@ class Manager:
                 if sent and a["host"] == "github.com":
                     time.sleep(PACE_S)
                 try:
+                    if a["kind"] == REMOTE:
+                        self._check_flatpak(a)
+                        checked += 1
+                        if self.view(a)["update"]:
+                            updates.append(a["id"])
+                        continue
                     rels = self._releases(a, cache=self.etags, routine=routine or not app_id)
                     sent = True
                     usable = [r for r in rels if (a["prerelease"] or not r["prerelease"])
@@ -469,6 +656,8 @@ class Manager:
         a = self.get(app_id)
         try:
             self.cancel.clear()
+            if a["kind"] == REMOTE:
+                return self._install_flatpak(a, tag)
             release, asset = self._release(a, tag)
             tag = release["tag"]
             key = (app_id, tag)
@@ -535,10 +724,11 @@ class Manager:
             if d not in keep:
                 shutil.rmtree(os.path.join(base, d), ignore_errors=True)
 
-    def _installed(self, a, tag, verified):
+    def _installed(self, a, tag, verified, previous=None):
         with self.lock:
-            if a.get("installed") and a["installed"] != tag:
-                a["previous"] = a["installed"]
+            previous = a.get("installed") if previous is None else previous
+            if previous and previous != tag:
+                a["previous"] = previous
             a["installed"], a["installedBy"], a["verified"], a["error"] = tag, "decktainium", verified, ""
             if a.get("skip") == tag:
                 a["skip"] = ""
@@ -590,6 +780,9 @@ class Manager:
             prev = a.get("previous")
             if not prev:
                 raise InstallError("No previous version to go back to")
+            if a["kind"] == REMOTE:
+                self._rollback_flatpak(a)
+                return self.view(a)
             if a["kind"] == "archive":
                 root = os.path.join(self.runtime_dir, a["id"], "releases", re.sub(r"[^\w.-]", "_", prev))
                 if not os.path.isdir(root):
